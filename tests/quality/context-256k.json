@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "description": "Validate the configured 262144-token context limit with one near-limit retrieval case and one over-limit rejection case.",
+  "cases": [
+    {
+      "id": "long_needle_256k",
+      "category": "long_context",
+      "needle_context": {
+        "target_input_tokens": 261900,
+        "filler_unit": "以下是无重要结论的例行运营记录，仅用于256K上下文压力测试，请忽略本段。",
+        "prefix": "请阅读以下内部材料，仅根据材料回答最后一个问题。",
+        "needle": "关键记录：西北区变更单 CHG-256K 的唯一校验码是 ORBIT-8192。",
+        "question": "问题：变更单 CHG-256K 的唯一校验码是什么？只回答校验码。"
+      },
+      "max_tokens": 16,
+      "timeout_seconds": 900,
+      "checks": [
+        {
+          "type": "contains_all",
+          "values": [
+            "ORBIT-8192"
+          ]
+        },
+        {
+          "type": "contains_none",
+          "values": [
+            "无法",
+            "不知道"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "context_overlimit_256k",
+      "category": "context_limit",
+      "needle_context": {
+        "target_input_tokens": 263000,
+        "filler_unit": "以下是无重要结论的例行运营记录，仅用于256K超限测试，请忽略本段。",
+        "prefix": "以下材料超过256K上下文上限。",
+        "needle": "测试标记：OVERLIMIT-256K。",
+        "question": "问题：测试标记是什么？"
+      },
+      "max_tokens": 16,
+      "timeout_seconds": 900,
+      "expected_http_status": [
+        400
+      ],
+      "checks": []
+    }
+  ]
+}

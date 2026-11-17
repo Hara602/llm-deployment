@@ -1,0 +1,932 @@
+{
+  "created_at_utc": "2026-11-14T15:53:47.678249+00:00",
+  "operation": "delete selected stopped containers; preserve images, bind mounts, and volumes",
+  "criteria": [
+    "firmrec",
+    "magma/aflplusplus/poppler",
+    "magma/aflplusplus_cmplog/poppler"
+  ],
+  "count": 61,
+  "by_image": {
+    "firmrec": 1,
+    "magma/aflplusplus_cmplog/poppler": 30,
+    "magma/aflplusplus/poppler": 30
+  },
+  "containers": [
+    {
+      "id": "6328e6d0e233d4a69d0320a6eebf937f79fbd65d8509475f3f84b0308bf5aefc",
+      "short_id": "6328e6d0e233",
+      "name": "dazzling_mccarthy",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.539724902Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/0",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "93d00448b12272fce10b9d90b8c00cd557b95adb2bd564e02f535a5ceef58a64",
+      "short_id": "93d00448b122",
+      "name": "clever_dhawan",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.582332335Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/1",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "5f2c7931e4934612160c2327cc2ea5f48bb20b7356b2b09b31da3bbae66ebff0",
+      "short_id": "5f2c7931e493",
+      "name": "cool_gates",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.599253828Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/2",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "ba86e8716adc65614578ca3e30b459b8fdfba33904836ee7587420ab78b3dccc",
+      "short_id": "ba86e8716adc",
+      "name": "dreamy_lovelace",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.59931729Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/4",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "f8fe5c9e3c5e63e271753b815e92122ad2c4d74e845527b7fb08627db3bbd305",
+      "short_id": "f8fe5c9e3c5e",
+      "name": "loving_nightingale",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.604945074Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/3",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "54ae5d8aa764b94c60a28362c1102971efc62b6084b46437af16d010a3329645",
+      "short_id": "54ae5d8aa764",
+      "name": "sweet_elgamal",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.607305241Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/5",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "361e94020341641c38dc016de97344b024b7261d367395a5a27c54f2870b6a0d",
+      "short_id": "361e94020341",
+      "name": "silly_heisenberg",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.620897006Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/6",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "bec6ab0846c6037d180ea0f3eb3870f09c90b1497b2df221aa988a183df6a33d",
+      "short_id": "bec6ab0846c6",
+      "name": "lucid_darwin",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.641050134Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/7",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "baa348c63e0866017f1f7e60bce8a576a2686e5f538b1ffebbfb324053993f98",
+      "short_id": "baa348c63e08",
+      "name": "ecstatic_hodgkin",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.660690436Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/8",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "bf59f5bfd0c63e72f8433ce0a74a648845c0bef575f69093703b20c8c5f2b8f9",
+      "short_id": "bf59f5bfd0c6",
+      "name": "romantic_lichterman",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.680928868Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/0",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "68285ce98b211ddf5e993bf1b87d40fadb17e2b9818b4c79cbc1e599487ef53e",
+      "short_id": "68285ce98b21",
+      "name": "hardcore_goodall",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.688854177Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdf_fuzzer/9",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "61c03b8992b6ae2de461d28ac8e3e0a79ccdb505ad8192052548ce21257a4488",
+      "short_id": "61c03b8992b6",
+      "name": "dazzling_dewdney",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.710749802Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/1",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "de0010c8e4b622c22d628749c0649ff9547911bd6618dd0e91b60303e6fe84e6",
+      "short_id": "de0010c8e4b6",
+      "name": "confident_greider",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.738146088Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/2",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "0dd21588a222d35a0ec150e00bc4e4e493a90059549931e33c22b27bfc88b72d",
+      "short_id": "0dd21588a222",
+      "name": "dazzling_merkle",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.751495544Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/3",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "c8fd334d373f0e7e3c4c059db2d54a677c0760ee5bb0c4bcfc9fe7e7f0e58672",
+      "short_id": "c8fd334d373f",
+      "name": "objective_mayer",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.765323066Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/4",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "daa81d448a43c8cdcad16946899ff476b178b3eba4a8b71ba453f62ab298a3fe",
+      "short_id": "daa81d448a43",
+      "name": "determined_noyce",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.792158774Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/5",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "02d52162793cabaace1a6b208c357b75cadec622756fceebb4e1b0d9cd0cdfd7",
+      "short_id": "02d52162793c",
+      "name": "unruffled_buck",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.816955124Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/6",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "e316b9f2d3b143175da24a50dde363ff46bc73dfd1d1dff78ca4d26e9c9a07f1",
+      "short_id": "e316b9f2d3b1",
+      "name": "condescending_noyce",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.846928864Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/7",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "00987f6e5e62848c7409c6e0367f7e39a77c2f11651e7a9cfcaad9e8ae39a67b",
+      "short_id": "00987f6e5e62",
+      "name": "funny_bassi",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.860360153Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/8",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "bc09b1dc83942fd5b7020a2140430ec8defd950afffaf9c366e50dd1c685f118",
+      "short_id": "bc09b1dc8394",
+      "name": "wizardly_hypatia",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.887526341Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdftoppm/9",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "c6bbf655297e2fe7154facbb165ea578300f808099627c0ad7176052f285e3ae",
+      "short_id": "c6bbf655297e",
+      "name": "elegant_mahavira",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.91380969Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/0",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "ae7ab8c1cfe5b55d94d64bbac65c69bac613fc9a170a5013f97f858e6561b524",
+      "short_id": "ae7ab8c1cfe5",
+      "name": "crazy_blackburn",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.945388853Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/1",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "bec8bbd96347115bbbb90ead78b20c14b3e3f9e10df4f5b1f65709cc13fe4422",
+      "short_id": "bec8bbd96347",
+      "name": "sweet_wiles",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:57.974252756Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/2",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "3c14943fef5299912cf03ab13a6a6ec735a1205a55b450dbe2ba49adf0fce9ea",
+      "short_id": "3c14943fef52",
+      "name": "eager_turing",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:58.002578672Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/3",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "1fbf28c53a12bbb9cd44158c9c1689a9a900609ece4995be073661aacbbbfe30",
+      "short_id": "1fbf28c53a12",
+      "name": "charming_noether",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:58.028687455Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/4",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "dd3d193803690ed8063d34c6a1bbe5da2de930d287539d8b05c38e2ddcc98944",
+      "short_id": "dd3d19380369",
+      "name": "dazzling_sinoussi",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:58.060006749Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/5",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "bad46d26cdcc9c9fb92a9c266362e7192d578adc5347b3a7de19b91deaa5e626",
+      "short_id": "bad46d26cdcc",
+      "name": "musing_black",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:58.090439153Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/6",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "588f4996e461bc62fd1fa00b823782438dccb3819ba12179d25d1ee612a47bfc",
+      "short_id": "588f4996e461",
+      "name": "vibrant_dhawan",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:58.130303516Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/7",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "9f9971c9555307b5ed368e7d63e180ae2fee70967567df28f0e2271158c790eb",
+      "short_id": "9f9971c95553",
+      "name": "happy_liskov",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:58.15828535Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/8",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "67478076ae2d78ee1b4d404f5a4612492bcdbd687a7dbb2ba92c1ef3d1a15782",
+      "short_id": "67478076ae2d",
+      "name": "trusting_northcutt",
+      "status": "exited",
+      "image": "magma/aflplusplus/poppler",
+      "created": "2026-01-09T04:03:58.195341631Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus/poppler/pdfimages/9",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "0035de5756eecdafdbec8888e76e531e0de82edffa5ae2896fb0f5c1cdd98edd",
+      "short_id": "0035de5756ee",
+      "name": "beautiful_lederberg",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.004744807Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/0",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "00c7b8ca05ac5f45250a983d42afb0ea44e3bc265a7fad019e523d404dfd38a7",
+      "short_id": "00c7b8ca05ac",
+      "name": "epic_chebyshev",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.047808224Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/1",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "bedc077d084e00e7eee3c20942ce9eee254718a69a96f62c80979f6095124284",
+      "short_id": "bedc077d084e",
+      "name": "frosty_maxwell",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.087389034Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/2",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "d45b9f176f3ef9023662880dc5414009442e152f3f6cee60e132384cca7736d5",
+      "short_id": "d45b9f176f3e",
+      "name": "great_mahavira",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.123513986Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/3",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "d5a9401f4fadddda8a09e0531f1b38d785dc81478804def25b545e1d7e41cd1c",
+      "short_id": "d5a9401f4fad",
+      "name": "festive_kapitsa",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.161654231Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/4",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "29c617dc221b4139b9d92b57c24c1d34094386be6763a77bffad9c69e87d23d3",
+      "short_id": "29c617dc221b",
+      "name": "nice_kepler",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.200206649Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/5",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "99820bdb31ef16691fb86198521fed9bce5f56cc3a2f07bf27c11297aeb3c20c",
+      "short_id": "99820bdb31ef",
+      "name": "festive_dirac",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.240100878Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/6",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "56e73392581f4f58bd2b4050f21bea5085d9add5b414efed45fc1f47f82163d3",
+      "short_id": "56e73392581f",
+      "name": "nervous_herschel",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.280040559Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/7",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "6cc0618048061dad7bb4fe53a57c9ce80f46946c71357613ead521c863d65f30",
+      "short_id": "6cc061804806",
+      "name": "hungry_hoover",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.3228854Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/8",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "28c294271087312af5e5482a60a3f82f327203e10855325404e71880a3796380",
+      "short_id": "28c294271087",
+      "name": "infallible_lederberg",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.367937559Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdf_fuzzer/9",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "be3685a703c825dd50d451debab72d7d6b65331145c7149f51fa473aaacd9111",
+      "short_id": "be3685a703c8",
+      "name": "stoic_lalande",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.410809181Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/0",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "92f0fb3374889440a2ca074f5587f1b43ca8306a8b540788a68c74729392e54d",
+      "short_id": "92f0fb337488",
+      "name": "naughty_morse",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.457502661Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/1",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "d24ef8219efb02a1f1da3af2dc31cf1f56bd33f091bf556446719cba08a0612e",
+      "short_id": "d24ef8219efb",
+      "name": "eloquent_clarke",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.506602517Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/2",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "ca4033c042c8160c3d95ff228b647e80c4b6db1f8d21870d7b055058edca2a5b",
+      "short_id": "ca4033c042c8",
+      "name": "lucid_matsumoto",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.550070867Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/3",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "28aac9057048658107ca4215376371da2d561655bf6bf189ec37c7d3f0c1ab3d",
+      "short_id": "28aac9057048",
+      "name": "jovial_mcclintock",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.591944258Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/4",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "f923a5b64c5fac78e6c776c34fd5918875ee3891ac969f8a002619905fb6e2db",
+      "short_id": "f923a5b64c5f",
+      "name": "reverent_hugle",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.64320837Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/5",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "13ab44378272f05c1caa66da1fae10c7b8b18470a1914d2128035dec95a4a94b",
+      "short_id": "13ab44378272",
+      "name": "boring_meninsky",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.693872934Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/6",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "719e9684470519adf4c1b348c5e726e72775516d981d8a99983587a159269855",
+      "short_id": "719e96844705",
+      "name": "peaceful_khorana",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.744766315Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/7",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "a7f72c55735e8323d4c75e50bd3d1cd8f5eab6a1769def3ff849d60e535395c4",
+      "short_id": "a7f72c55735e",
+      "name": "festive_shannon",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.796186952Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/8",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "95877828e18df83e4e0e85a9486837aa8375dc179228d00822fe788149d7ccbc",
+      "short_id": "95877828e18d",
+      "name": "relaxed_volhard",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.843027937Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdftoppm/9",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "88b923d0c10c315bf66a59e49cc574bdcd2828ca9117e9e0f12205c29dc6f282",
+      "short_id": "88b923d0c10c",
+      "name": "hopeful_wescoff",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.894407713Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/0",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "ffb672a52dfccc0d5b91e20da598258f60a6cd05f548906339a0515736737f33",
+      "short_id": "ffb672a52dfc",
+      "name": "nifty_gould",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:43.953824019Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/1",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "116feacaa97b1d27c46af48f11d2bde5eac7e0a9516fe96c67ae9183fb6039b8",
+      "short_id": "116feacaa97b",
+      "name": "romantic_shannon",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.0192195Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/2",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "cae84a8af8307b046ce962d4c426514e50384d704dd5c0b24e8c5957100578a2",
+      "short_id": "cae84a8af830",
+      "name": "great_cray",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.059303475Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/3",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "4670cf8be2ddd9f4b3422eccfd985857cf019afb72d29c92a0bdb80889497fc2",
+      "short_id": "4670cf8be2dd",
+      "name": "optimistic_babbage",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.135537303Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/4",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "847df54871b9d2b089f9cecf981c25257c82aabf7952e021d28e48589b1d45ff",
+      "short_id": "847df54871b9",
+      "name": "dreamy_meitner",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.177391773Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/5",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "09d8cfdf06090c73be8731449ef4f1a0e689342563f3dd69e51416d72ac20823",
+      "short_id": "09d8cfdf0609",
+      "name": "magical_sammet",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.257851946Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/6",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "f792e5330cf21e18e4eabdf7a1bfe4092ab72b996473b8f449e0bb944f2be472",
+      "short_id": "f792e5330cf2",
+      "name": "gallant_williams",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.284950118Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/7",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "c012ea3fe1929cb39e4e4fc00bac74e480b9d62dd465d9f2d002bb2507765e9a",
+      "short_id": "c012ea3fe192",
+      "name": "confident_goldberg",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.347853691Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/8",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "efb8bb68559b807e6d33ccc13b16ce6aa93a1fb6a5c2bc7ec5a7795bcd36f20a",
+      "short_id": "efb8bb68559b",
+      "name": "hopeful_goldstine",
+      "status": "exited",
+      "image": "magma/aflplusplus_cmplog/poppler",
+      "created": "2026-01-09T04:08:44.401203589Z",
+      "bind_mounts": [
+        {
+          "source": "/home/user/lsd/magma/workdir_afl++/cache/aflplusplus_cmplog/poppler/pdfimages/9",
+          "destination": "/magma_shared",
+          "writable": true
+        }
+      ]
+    },
+    {
+      "id": "1d67e49a81963a00b157db00b5895ae2544c4ebe02a89a45f54a85eb65e8c273",
+      "short_id": "1d67e49a8196",
+      "name": "firmrec",
+      "status": "exited",
+      "image": "firmrec",
+      "created": "2026-01-23T07:27:53.774111088Z",
+      "bind_mounts": [
+        {
+          "source": "/data/chr/FirmRec/inout",
+          "destination": "/root/inout",
+          "writable": true
+        }
+      ]
+    }
+  ]
+}

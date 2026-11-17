@@ -1,0 +1,12 @@
+.env
+.venv/
+.tools/
+__pycache__/
+*.pyc
+cache/*
+models/*
+reports/*.log
+reports/*.jsonl
+
+!cache/.gitkeep
+!models/.gitkeep
