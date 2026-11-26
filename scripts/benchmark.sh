@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 # shellcheck source=common.sh
+REQUIRE_API_KEY=1
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
 concurrency="${1:-1}"
@@ -52,4 +53,4 @@ container_docker exec \
   --metric-percentiles 50,99 \
   --save-result \
   --result-dir /cache/benchmarks \
-  --label "local-llm-c$concurrency"
+  --label "${INSTANCE_NAME:-local-llm}-c$concurrency"

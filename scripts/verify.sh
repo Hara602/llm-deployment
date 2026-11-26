@@ -2,10 +2,11 @@
 set -Eeuo pipefail
 
 # shellcheck source=common.sh
+REQUIRE_API_KEY=1
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
 base_url="http://$LLM_API_HOST:$LLM_API_PORT"
-report="$PROJECT_DIR/reports/deployment-verification-$(date +%Y-%m-%d-%H%M%S).json"
+report="$PROJECT_DIR/reports/deployment-verification-${INSTANCE_NAME}-$(date +%Y-%m-%d-%H%M%S).json"
 
 health="$(curl -fsS --max-time 10 "$base_url/health")"
 models="$(curl -fsS --max-time 10 \
@@ -52,13 +53,13 @@ chat="$(curl -fsS --max-time 120 \
   -H "Authorization: Bearer $LLM_API_KEY" \
   -H 'Content-Type: application/json' \
   "$base_url/v1/chat/completions" \
-  --data '{
-    "model": "local-llm",
-    "messages": [{"role": "user", "content": "只回答两个字：你好。"}],
-    "max_tokens": 64,
-    "temperature": 0,
-    "chat_template_kwargs": {"enable_thinking": false}
-  }')"
+  --data "{
+    \"model\": \"$LLM_SERVED_MODEL_NAME\",
+    \"messages\": [{\"role\": \"user\", \"content\": \"只回答两个字：你好。\"}],
+    \"max_tokens\": 64,
+    \"temperature\": 0,
+    \"chat_template_kwargs\": {\"enable_thinking\": false}
+  }")"
 
 CHAT_JSON="$chat" python3 - <<'PY'
 import json
@@ -75,14 +76,14 @@ stream_events="$(curl -fsS --max-time 120 \
   -H "Authorization: Bearer $LLM_API_KEY" \
   -H 'Content-Type: application/json' \
   "$base_url/v1/chat/completions" \
-  --data '{
-    "model": "local-llm",
-    "messages": [{"role": "user", "content": "用一句话说明你在运行。"}],
-    "max_tokens": 64,
-    "temperature": 0,
-    "stream": true,
-    "chat_template_kwargs": {"enable_thinking": false}
-  }')"
+  --data "{
+    \"model\": \"$LLM_SERVED_MODEL_NAME\",
+    \"messages\": [{\"role\": \"user\", \"content\": \"用一句话说明你在运行。\"}],
+    \"max_tokens\": 64,
+    \"temperature\": 0,
+    \"stream\": true,
+    \"chat_template_kwargs\": {\"enable_thinking\": false}
+  }")"
 
 grep -q '^data:' <<<"$stream_events"
 grep -q '\[DONE\]' <<<"$stream_events"

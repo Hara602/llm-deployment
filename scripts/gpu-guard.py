@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -169,11 +170,33 @@ def main() -> int:
         default=DEFAULT_REPORT,
         help="JSON report output path.",
     )
+    parser.add_argument(
+        "--profile",
+        type=str,
+        help="Profile name (e.g., qwen3.8-27b). Overrides LLM_PROFILE env var.",
+    )
     parser.add_argument("--json", action="store_true", help="Print the JSON report.")
     args = parser.parse_args()
 
+    # Determine env file: --profile > LLM_PROFILE > LLM_ENV_FILE > .env
+    active_profile = args.profile or os.environ.get("LLM_PROFILE", "")
+    if args.profile:
+        env_path = PROJECT_DIR / "profiles" / f"{args.profile}.env"
+    elif active_profile:
+        env_path = PROJECT_DIR / "profiles" / f"{active_profile}.env"
+    elif os.environ.get("LLM_ENV_FILE"):
+        env_path = Path(os.environ["LLM_ENV_FILE"])
+    else:
+        env_path = PROJECT_DIR / ".env"
+
     try:
-        env = load_env(PROJECT_DIR / ".env")
+        env = load_env(env_path)
+        # Load secrets if present
+        secrets_path = PROJECT_DIR / ".secrets.env"
+        if secrets_path.exists():
+            secrets = load_env(secrets_path)
+            env.update({key: value for key, value in secrets.items() if value})
+
         required = {
             "GPU_IDS",
             "LLM_API_HOST",
@@ -187,11 +210,17 @@ def main() -> int:
         }
         missing = sorted(required.difference(env))
         if missing:
-            raise RuntimeError(f".env is missing: {', '.join(missing)}")
+            raise RuntimeError(f"Configuration is missing: {', '.join(missing)}")
         gpu_ids = [int(value) for value in env["GPU_IDS"].split(",")]
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
+
+    report_path = args.report
+    if report_path == DEFAULT_REPORT and active_profile:
+        report_path = DEFAULT_REPORT.with_name(
+            f"gpu-guard-{active_profile}-latest.json"
+        )
 
     issues: list[str] = []
     checks: dict[str, Any] = {}
@@ -316,7 +345,7 @@ def main() -> int:
         "compute_processes": [asdict(process) for process in selected_processes],
         "checks": checks,
     }
-    write_report(report, args.report)
+    write_report(report, report_path)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -335,7 +364,7 @@ def main() -> int:
         print(f"  docker={checks.get('docker')}")
         for issue in issues:
             print(f"  ISSUE: {issue}")
-        print(f"  report: {args.report}")
+        print(f"  report: {report_path}")
 
     return 0 if not issues else 1
 

@@ -12,6 +12,7 @@ request wakes the engine, succeeds, and restores the awake GPU footprint.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,14 @@ from typing import Any
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-ENV_PATH = PROJECT_DIR / ".env"
+
+# Determine env file: LLM_PROFILE > LLM_ENV_FILE > .env
+if os.environ.get("LLM_PROFILE"):
+    ENV_PATH = PROJECT_DIR / "profiles" / f"{os.environ['LLM_PROFILE']}.env"
+elif os.environ.get("LLM_ENV_FILE"):
+    ENV_PATH = Path(os.environ["LLM_ENV_FILE"])
+else:
+    ENV_PATH = PROJECT_DIR / ".env"
 
 AWAKE_MIN_MIB = 15_000
 ASLEEP_MAX_MIB = 8_192
@@ -49,6 +57,14 @@ class AutoWakeE2ETest(unittest.TestCase):
             raise unittest.SkipTest(f"missing {ENV_PATH}")
 
         cls.env = load_env(ENV_PATH)
+        # Load secrets if present
+        secrets_path = PROJECT_DIR / ".secrets.env"
+        if secrets_path.exists():
+            secrets = load_env(secrets_path)
+            cls.env.update(
+                {key: value for key, value in secrets.items() if value}
+            )
+
         host = cls.env.get("LLM_API_HOST", "127.0.0.1")
         if host in {"0.0.0.0", "::"}:
             host = "127.0.0.1"

@@ -99,7 +99,22 @@ def load_env(path: Path) -> dict[str, str]:
     return values
 
 
-FILE_ENV = load_env(PROJECT_DIR / ".env")
+# Determine env file: LLM_PROFILE > LLM_ENV_FILE > .env
+if os.environ.get("LLM_PROFILE"):
+    ENV_PATH = PROJECT_DIR / "profiles" / f"{os.environ['LLM_PROFILE']}.env"
+elif os.environ.get("LLM_ENV_FILE"):
+    ENV_PATH = Path(os.environ["LLM_ENV_FILE"])
+else:
+    ENV_PATH = PROJECT_DIR / ".env"
+
+FILE_ENV = load_env(ENV_PATH)
+
+# Load secrets if present
+SECRETS_PATH = PROJECT_DIR / ".secrets.env"
+if SECRETS_PATH.exists():
+    FILE_ENV.update(
+        {key: value for key, value in load_env(SECRETS_PATH).items() if value}
+    )
 
 
 def normalized_request_path(request_target: str) -> str:

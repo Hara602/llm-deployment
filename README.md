@@ -1,16 +1,173 @@
 # 本地大模型部署
 
-本项目使用 Docker 和 vLLM 在 **2 张 RTX 5090** 上部署 `Qwen/Qwen3.8-27B-FP8`，提供兼容 OpenAI API 的本地文本推理服务。机器最多可调度 4 张 5090，首期只使用 GPU 0、1；双卡满足需求后不占用另外两张。
+本项目使用 Docker 和 vLLM 提供兼容 OpenAI API 的本地文本推理服务。当前共使用 **4 张 RTX 5090**：`Qwen3.8-27B-FP8` 运行在 GPU 6、7（TP=2），两个 `Qwen3.5-9B` 副本运行在 GPU 0、1（TP=1），9B 双副本通过统一网关对外提供单一端点。
 
-**当前状态：已在 GPU 0、1 上完成双卡部署，支持 262,144 token（256K）总上下文，通过接口冒烟和 40 项上线前质量门禁，结果为 38/40（95%）。** 算法、KV cache、代码、长上下文和近 256K 检索均已测试；两项已知失败是金额计算和英文精确标点。服务使用 `GPU_MEMORY_UTILIZATION=0.65`，最新重建后每卡实际占用约 21.5 GiB、保留约 9.8 GiB 空闲显存。vLLM 前已增加 Python 长请求准入代理：128K 以上 context 同时只运行 1 条，额外请求最多排队 2 条。服务通过 Docker 的 `nvidia` runtime 运行，没有使用 CDI。结果见 [256K 验证报告](reports/context-256k-validation-2026-11-15.md)、[质量报告](reports/quality-report-2026-11-15.md)、[长请求并发验收](reports/admission-control-2026-11-15.md) 和 [部署报告](reports/deployment-report-2026-11-15.md)。
+**27B 当前状态：** 支持 262,144 token（256K）总上下文，通过接口冒烟和 40 项上线前质量门禁，结果为 38/40（95%）。算法、KV cache、代码、长上下文和近 256K 检索均已测试；两项已知失败是金额计算和英文精确标点。服务使用 `GPU_MEMORY_UTILIZATION=0.65`，每卡实际占用约 21.5 GiB。vLLM 前已增加 Python 长请求准入代理：128K 以上 context 同时只运行 1 条，额外请求最多排队 2 条。服务通过 Docker 的 `nvidia` runtime 运行，没有使用 CDI。结果见 [256K 验证报告](reports/context-256k-validation-2026-11-15.md)、[质量报告](reports/quality-report-2026-11-15.md)、[长请求并发验收](reports/admission-control-2026-11-15.md) 和 [部署报告](reports/deployment-report-2026-11-15.md)。
 
 完整设计、资源边界、优化路线和验收标准见 [SPEC.md](SPEC.md)。
+
+## 多模型部署管理
+
+本项目支持通过 **Profile** 机制同时管理多个模型部署。每个模型有独立的配置文件、容器、网络和端口，互不干扰。
+
+### 快速开始
+
+1. **初始化密钥**（只需一次）：
+   ```bash
+   bash scripts/init-env.sh
+   ```
+   生成 `.secrets.env`（权限 600）保存共享的 API key / HF token；已有 `.env` 不会被覆盖，缺失时按旧方式生成。
+
+2. **选择 Profile 并启动**：
+   ```bash
+   LLM_PROFILE=qwen3.8-27b bash scripts/download-model.sh
+   LLM_PROFILE=qwen3.8-27b bash scripts/start.sh
+
+   # 旧的单实例方式仍可用：脚本在未设置 LLM_PROFILE 时读取 .env
+   ```
+
+3. **查看和管理实例**：
+   ```bash
+   bash scripts/profile.sh list          # Profile 一览
+   bash scripts/profile.sh status        # 所有实例的容器与端口状态
+   bash scripts/profile.sh start qwen3.5-9b-a
+   bash scripts/profile.sh start qwen3.5-9b-b
+   bash scripts/profile.sh stop qwen3.8-27b   # 仅当 27B 由 Profile 启动
+   # legacy 27B 用 bash scripts/stop.sh
+   ```
+
+   不同实例使用不同端口、容器名和 Docker 网络，可以**同时常驻**；各自独立执行 sleep/wake，不会互相停掉对方。若共用 GPU，则必须先 sleep 一个再唤醒另一个。
+
+### 可用 Profile
+
+- `profiles/qwen3.8-27b.env` - Qwen3.8-27B-FP8（GPU 6,7，TP=2，端口 18000）
+- `profiles/qwen3.5-9b-a.env` - Qwen3.5-9B 副本 A（GPU 0，TP=1，端口 18001）
+- `profiles/qwen3.5-9b-b.env` - Qwen3.5-9B 副本 B（GPU 1，TP=1，端口 18002）
+
+27B 目前仍由 legacy `.env` 启动（容器名 `llm-deployment-api` / `llm-admission-proxy`，GPU 6,7），`profiles/qwen3.8-27b.env` 是可迁移的等价配置。`profile.sh status` 会同时显示 Profile 实例和 legacy `.env` 实例；切换到 Profile 管理前需先停掉 legacy 实例，避免端口和容器冲突。
+
+### 双 9B 副本提高吞吐
+
+两个 9B 副本使用同一模型别名 `qwen3.5-9b`，各自拥有独立的长请求队列和 sleep 状态机。它们运行在 GPU 0、1 上，**27B 继续占用 GPU 6、7 运行，无需停止**：
+
+```bash
+# 0. 确认 GPU 0、1 空闲（27B 应只占用 GPU 6、7）
+nvidia-smi
+
+# 1. 准备同一个权威权重（第二次调用会复用已下载文件）
+LLM_PROFILE=qwen3.5-9b-a bash scripts/download-model.sh
+LLM_PROFILE=qwen3.5-9b-b bash scripts/download-model.sh
+
+# 2. 启动两个副本并检查状态
+bash scripts/profile.sh start qwen3.5-9b-a
+bash scripts/profile.sh start qwen3.5-9b-b
+bash scripts/profile.sh status
+```
+
+#### 从魔搭（ModelScope）下载
+
+两个 9B Profile 默认 `MODEL_SOURCE=modelscope`、`MODEL_REVISION=master`，下载命令不变：
+
+```bash
+LLM_PROFILE=qwen3.5-9b-a bash scripts/download-model.sh
+LLM_PROFILE=qwen3.5-9b-b bash scripts/download-model.sh
+```
+
+- 首次下载会在容器内把 `modelscope` SDK 安装到 `cache/modelscope-pkg`（已挂载缓存，不入镜像），需要 pip 和网络访问。
+- 公开模型无需 token；如遇限流或私有仓库，在 `.secrets.env` 增加 `MODELSCOPE_API_TOKEN=...`。
+- 验证阶段可用 `master`；长期使用应改成魔搭上的 tag/commit，并把两个 Profile 固定为同一 revision。
+- 也可以手工下载到 Profile 约定的目录（`MODEL_SNAPSHOT_NAME` 取自 `MODEL_ID` 最后一段）：
+
+  ```bash
+  pip install modelscope
+  modelscope download --model Qwen/Qwen3.5-9B --local_dir models/Qwen3.5-9B/master
+  ```
+
+  或使用 git-lfs：`git clone https://www.modelscope.cn/Qwen/Qwen3.5-9B.git models/Qwen3.5-9B/master`。
+  手工下载后仍需保证目录内有 `config.json` 和权重文件，`download-model.sh` 的完成标记可省略。
+
+两个端点：
+
+- `http://127.0.0.1:18001/v1`（副本 A，GPU 0）
+- `http://127.0.0.1:18002/v1`（副本 B，GPU 1）
+
+这样合计使用 4 张卡（0、1、6、7），符合项目“最多 4 张 GPU”的边界；27B 仍在 `127.0.0.1:18000` 提供服务，三套实例的容器、网络和休眠互不影响。
+
+当前 9B 配置（独占 GPU 0、1）：`MAX_MODEL_LEN=262144`、BF16 KV、`GPU_MEMORY_UTILIZATION=0.90`、`MAX_NUM_SEQS=8`。启动日志中 KV pool 为 A `290,807` / B `316,344` tokens；已实测 257,959 token 输入经统一网关成功返回（42.6 s），sleep/wake 正常（唤醒 0.48 s）。运行记录见 [9B 双副本报告](reports/9b-replicas-2026-11-26.md)。
+
+#### 单一端点（内置网关）
+
+两个副本可以直接使用上面的端口，也可以在前面加一层轻量 round-robin 网关，对外只暴露一个地址：
+
+```bash
+bash scripts/gateway.sh start    # 默认 127.0.0.1:18010
+bash scripts/gateway.sh status
+bash scripts/gateway.sh logs
+bash scripts/gateway.sh stop
+```
+
+- 统一入口：`http://127.0.0.1:18010/v1`，模型别名仍为 `qwen3.5-9b`。
+- 调度策略：优先选择在途请求最少的健康副本，同分时按轮询；一个副本返回 `503`（如唤醒被显存预检拦截）时自动换另一个副本重试。
+- 流式响应按 chunk 原样转发，不缓冲完整回答；`Authorization` 等请求头原样透传。
+- 状态接口：`/gateway/health`、`/gateway/stats`。
+- 网关自身不占 GPU，只 join 两个副本的 Docker 网络；27B 的 `:18000` 完全不受影响。
+
+网关镜像复用副本的 vLLM 镜像，启动前两个副本的网络必须已存在（即副本至少启动过一次）。
+停止时建议先 `bash scripts/gateway.sh stop` 再停副本，避免网关占用副本网络导致网络清理被跳过。
+
+### Profile 配置说明
+
+每个 Profile 包含：
+- **实例标识**：`INSTANCE_NAME`、容器名、网络名、端口
+- **模型配置**：`MODEL_ID`、`MODEL_REVISION`、`DTYPE`、`KV_CACHE_DTYPE`
+- **硬件资源**：`GPU_IDS`、`TP_SIZE`、`GPU_MEMORY_UTILIZATION`
+- **vLLM 参数**：`MAX_MODEL_LEN`、`MAX_NUM_SEQS`、`LANGUAGE_MODEL_ONLY` 等
+- **准入控制**：长请求阈值、并发限制、队列容量
+- **Sleep 模式**：空闲休眠、唤醒预检等
+
+### 常用命令
+
+```bash
+# 查看某个实例的 sleep 状态
+LLM_PROFILE=qwen3.8-27b bash scripts/power.sh status
+
+# 手动休眠/唤醒
+LLM_PROFILE=qwen3.8-27b bash scripts/power.sh sleep
+LLM_PROFILE=qwen3.8-27b bash scripts/power.sh wake
+
+# 验证服务
+LLM_PROFILE=qwen3.5-9b-a bash scripts/verify.sh
+
+# 统一 9B 入口
+bash scripts/gateway.sh status
+
+# 调用测试
+python3 scripts/call.py --profile qwen3.8-27b "你好"
+
+# GPU 监控
+python3 scripts/gpu-guard.py --profile qwen3.8-27b --json
+```
+
+### 添加新模型
+
+1. 复制现有 Profile：`cp profiles/qwen3.8-27b.env profiles/my-model.env`
+2. 修改配置：`INSTANCE_NAME`、`MODEL_ID`、`MODEL_REVISION`、`GPU_IDS`、`LLM_API_PORT`、容器名和网络名
+3. 下载模型：`LLM_PROFILE=my-model bash scripts/download-model.sh`
+4. 启动服务：`LLM_PROFILE=my-model bash scripts/start.sh`
+
+`LLM_PROFILE` 名称仅允许小写字母、数字、点、下划线和连字符；配置文件必须位于 `profiles/<name>.env`。模型专属的 `LANGUAGE_MODEL_ONLY`、`REASONING_PARSER`、`TOOL_CALL_PARSER` 和 `VLLM_EXTRA_ARGS` 也在 Profile 中设置。
+
+配置优先级：`profiles/<name>.env`（或 `.env`）先加载，`.secrets.env` 中的非空值覆盖同名变量；Profile 文件不保存密钥。
+
+---
 
 显卡是共用资源。服务支持 **vLLM sleep mode**：空闲 `IDLE_SLEEP_SECONDS`（默认 300 秒）后把权重撤到宿主内存，每卡显存从约 `20.5 GiB` 降到约 `1.6 GiB`，休眠约 `0.7 s`；有请求时自动唤醒，恢复约 `0.65 s`，客户端只感知一次约 `0.8 s` 的普通请求。设计与风险见 [空闲释放显卡报告](reports/idle-gpu-release-2026-11-17.md)。
 
 针对当前双卡配置的性能检查、参数试验顺序、MTP / NUMA / 并行方案和回退标准，见 [性能优化方案](reports/performance-optimization-2026-11-15.md)。文档区分现有实测与待验证建议。
 
 ## 首期配置
+
+以下表格为 2026-11-15 的首期部署记录（当时 27B 在 GPU 0、1）；当前 GPU 分配见“多模型部署管理”：27B 在 GPU 6、7，9B 双副本在 GPU 0、1。
 
 | 项目 | 配置 |
 | --- | --- |
@@ -44,12 +201,14 @@ Docker 把 vLLM、PyTorch、CUDA 用户态库、Python 和 Transformers 固定�
 
 检查时系统为 Ubuntu 22.04.5，Docker `29.3.0`，NVIDIA 驱动 `580.126.20`。8 张 RTX 5090 每张由驱动报告 `32607 MiB` 显存。镜像目标 CUDA 13.0，包含 SM120 编译目标，镜像声明的驱动范围覆盖本机驱动。
 
-首期选择 GPU 0、1：
+首期选择 GPU 0、1（下表为当时的 UUID 记录）：
 
 | GPU | UUID | PCI Bus |
 | --- | --- | --- |
 | 0 | `GPU-f91c40dc-939b-86fd-1f12-0ea1b49fee4d` | `00000000:01:00.0` |
 | 1 | `GPU-70adb66c-29ad-6f18-513c-27fb84a91d1a` | `00000000:21:00.0` |
+
+2026-11-26 当前分配：27B 使用 GPU 6、7，9B 副本 A/B 使用 GPU 0、1；启动前仍应重新检查各卡占用。
 
 `nvidia-smi topo -m` 对这些卡显示 `SYS`，没有 NVLink 标记。TP=2 的 NCCL 通信开销必须通过实际启动和负载测试确认。
 
@@ -63,7 +222,12 @@ llm-deployment/
 ├── SPEC.md
 ├── .env.example
 ├── .env                         # 权限 600；包含自动生成的 API key
+├── .secrets.env                 # 权限 600；共享的 API key / HF token
 ├── .gitignore
+├── profiles/                    # 多模型实例配置（无密钥）
+│   ├── qwen3.8-27b.env
+│   ├── qwen3.5-9b-a.env        # 副本 A：GPU 0，:18001
+│   └── qwen3.5-9b-b.env        # 副本 B：GPU 1，:18002
 ├── cache/                       # 镜像 tar、Hugging Face 和编译缓存
 ├── models/                      # 固定 revision 的模型权重
 ├── reports/                     # 环境、选择、启动、质量和验收入口
@@ -71,6 +235,8 @@ llm-deployment/
     ├── setup-nvidia-docker.sh
     ├── import-image.sh
     ├── init-env.sh
+    ├── profile.sh
+    ├── gateway.sh
     ├── download-model.sh
     ├── check-gpu-container.sh
     ├── start.sh
@@ -81,15 +247,18 @@ llm-deployment/
     ├── quality-test.py
     ├── call.py
     ├── admission_proxy.py
+    ├── replica_gateway.py
     ├── gpu-guard.py
     ├── power.sh
     └── stop.sh
 └── tests/
     ├── quality/                 # 通用质量集、真实业务集模板和说明
-    └── test_admission_proxy.py  # 长请求准入代理测试
+    ├── test_admission_proxy.py  # 长请求准入代理测试
+    ├── test_profiles.py         # Profile 加载与隔离测试
+    └── test_replica_gateway.py  # 多副本网关测试
 ```
 
-`.env`、`.venv`、`.tools`、权重与下载缓存均在 `.gitignore` 中。
+`.env`、`.secrets.env`、`.venv`、`.tools`、权重与下载缓存均在 `.gitignore` 中。
 
 ## 部署顺序
 
@@ -306,7 +475,7 @@ python3 -m unittest -v tests/test_admission_proxy.py
 
 ## 空闲释放显卡
 
-GPU 0、1 是共用设备。服务默认在空闲后把显存还给调度方，有请求时自动唤醒，不终止进程：
+本项目使用的 GPU 都是共用设备。每个实例默认在空闲后把显存还给调度方，有请求时自动唤醒，不终止进程：
 
 ```text
 SLEEP_MODE_ENABLED=true
@@ -428,7 +597,7 @@ sg docker -c 'bash scripts/benchmark.sh 4 80 512 128'
 
 ## GPU 隔离与稳定运行
 
-GPU 0、1 是本项目的保留设备。Docker 的 `nvidia` runtime 和 `NVIDIA_VISIBLE_DEVICES=0,1` 只限制容器能看到哪些设备，不提供显存独占或算力隔离。其他任务如果也被调度到 GPU 0、1，通常不会强制驱逐本项目已经分配的显存，但会争用 SM、显存带宽、PCIe 和一部分空闲显存；如果本项目以后需要扩展临时显存，剩余空间不足时可能触发 CUDA OOM。其他进程、管理员操作、驱动重置或 Docker 守护进程停止仍可能终止模型容器。
+GPU 0、1、6、7 是本项目的保留设备（27B：6、7；9B 副本：0、1）。Docker 的 `nvidia` runtime 和每个 Profile 的 `NVIDIA_VISIBLE_DEVICES` 只限制容器能看到哪些设备，不提供显存独占或算力隔离。其他任务如果也被调度到这些卡，通常不会强制驱逐本项目已经分配的显存，但会争用 SM、显存带宽、PCIe 和一部分空闲显存；如果本项目以后需要扩展临时显存，剩余空间不足时可能触发 CUDA OOM。其他进程、管理员操作、驱动重置或 Docker 守护进程停止仍可能终止模型容器。
 
 2026-11-15 的实际检查结果见 [GPU 稳定运行评估](reports/stability/gpu-stability-plan-2026-11-15.md)。检查时 GPU 0、1 均为 `Default` 计算模式，且每卡只有本项目的一个 vLLM worker。宿主机 NVIDIA 设备节点允许本地用户访问，Docker 组当前有 5 个账号，因此运维制度、监控和硬件计算模式需要共同保证隔离；容器可见设备配置本身不能做到这一点。
 
@@ -442,13 +611,13 @@ sg docker -c 'python3 scripts/gpu-guard.py'
 
 稳定运行的操作规则：
 
-1. 其他 GPU 任务统一使用 GPU 2–7，不得调度到 GPU 0、1。
+1. 其他 GPU 任务统一使用 GPU 2–5，不得调度到 GPU 0、1、6、7。
 2. 启动或维护共用 Docker 前，先运行 guard，并保留容器 `unless-stopped` 重启策略和现有日志轮转。
 3. 定期做 `/health`、`/v1/models` 和一次短对话探测；只看容器 `Up` 不能发现 API 卡死。
 4. 长上下文并发已由准入代理限制为同时 1 条；客户端仍应设置超时、重试和输出 token 上限，不得调用被禁用的批量生成入口绕过队列。
-5. 如需硬件级排他，可在协调所有 GPU 用户后，由管理员为 GPU 0、1 设置 NVIDIA `EXCLUSIVE_PROCESS` 计算模式；该设置会影响 GPU 0、1 的所有用户，而且重启后可能需要重新设置，不能在共享机器上擅自切换。
+5. 如需硬件级排他，可在协调所有 GPU 用户后，由管理员为相应 GPU（0、1、6、7）设置 NVIDIA `EXCLUSIVE_PROCESS` 计算模式；该设置会影响该卡的所有用户，而且重启后可能需要重新设置，不能在共享机器上擅自切换。
 6. vLLM 和准入代理当前都已配置 Docker healthcheck，状态为 `healthy`；Docker 即使标记 `unhealthy` 也不会自动重启，因此生产环境还需外部 watchdog 和告警。
-7. 单实例进程崩溃后依赖 `unless-stopped` 自动拉起，近 256K 模型冷启动实测约需 3 分钟。若要求故障期间持续响应，应使用 GPU 2、3 运行热备实例并由健康检查网关切换流量；宿主机级故障仍需第二台主机。
+7. 单实例进程崩溃后依赖 `unless-stopped` 自动拉起，近 256K 模型冷启动实测约需 3 分钟。若要求故障期间持续响应，可在空闲 GPU（如 2、3）运行热备实例并由健康检查网关切换流量；宿主机级故障仍需第二台主机。
 8. RTX 5090 不支持 MIG，因此不能把每张卡再划分成多个独立显存分区。
 9. 单机无法承诺绝对不中断；生产稳定性仍需电源、驱动、Docker 和监控告警配合，必要时准备第二套实例或故障转移。
 

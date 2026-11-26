@@ -4,7 +4,7 @@ set -Eeuo pipefail
 # shellcheck source=common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
-label="${1:-fp8kv}"
+label="${1:-${INSTANCE_NAME}-fp8kv}"
 cases="${2:-$PROJECT_DIR/tests/quality/core.json}"
 
 if [[ "$(container_docker inspect --format '{{.State.Running}}' "$LLM_CONTAINER_NAME")" != "true" ]]; then

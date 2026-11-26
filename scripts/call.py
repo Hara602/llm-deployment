@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -31,6 +32,11 @@ def load_env(path: Path) -> dict[str, str]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Send a manual test request to the local vLLM OpenAI-compatible API.",
+    )
+    parser.add_argument(
+        "--profile",
+        type=str,
+        help="Profile name (e.g., qwen3.8-27b). Overrides LLM_PROFILE env var.",
     )
     parser.add_argument(
         "prompt",
@@ -220,11 +226,35 @@ def print_stream_response(response) -> None:
 
 def main() -> int:
     args = parse_args()
+
+    # Determine env file: --profile > LLM_PROFILE > LLM_ENV_FILE > .env
+    if args.profile:
+        env_path = PROJECT_DIR / "profiles" / f"{args.profile}.env"
+        if not env_path.exists():
+            print(f"Profile not found: {env_path}", file=sys.stderr)
+            return 2
+    elif os.environ.get("LLM_PROFILE"):
+        env_path = PROJECT_DIR / "profiles" / f"{os.environ['LLM_PROFILE']}.env"
+    elif os.environ.get("LLM_ENV_FILE"):
+        env_path = Path(os.environ["LLM_ENV_FILE"])
+    else:
+        env_path = PROJECT_DIR / ".env"
+
     try:
-        env = load_env(PROJECT_DIR / ".env")
+        env = load_env(env_path)
     except OSError as exc:
-        print(f"读取 .env 失败: {exc}", file=sys.stderr)
+        print(f"读取配置失败 ({env_path}): {exc}", file=sys.stderr)
         return 2
+
+    # Load secrets if present
+    secrets_path = PROJECT_DIR / ".secrets.env"
+    if secrets_path.exists():
+        try:
+            secrets = load_env(secrets_path)
+            env.update({key: value for key, value in secrets.items() if value})
+        except OSError as exc:
+            print(f"读取 .secrets.env 失败: {exc}", file=sys.stderr)
+            return 2
 
     required = {
         "LLM_API_HOST",
@@ -234,7 +264,7 @@ def main() -> int:
     }
     missing = sorted(required.difference(env))
     if missing:
-        print(f".env 缺少配置: {', '.join(missing)}", file=sys.stderr)
+        print(f"配置缺少字段: {', '.join(missing)}", file=sys.stderr)
         return 2
 
     try:

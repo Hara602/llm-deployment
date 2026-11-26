@@ -6,7 +6,9 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
 CRANE="$PROJECT_DIR/.tools/crane"
 CRANE_VERSION="v0.22.1"
-ARCHIVE="$PROJECT_DIR/cache/vllm-openai-qwen38-linux-amd64.tar"
+# Derive archive name from image name to support multiple vLLM images
+IMAGE_ARCHIVE_NAME="$(echo "$VLLM_IMAGE" | tr '/:' '-')"
+ARCHIVE="$PROJECT_DIR/cache/${IMAGE_ARCHIVE_NAME}-linux-amd64.tar"
 IMAGE_MIRROR="${VLLM_IMAGE_MIRROR:-docker.m.daocloud.io}"
 MIRRORED_IMAGE="$IMAGE_MIRROR/$VLLM_IMAGE"
 

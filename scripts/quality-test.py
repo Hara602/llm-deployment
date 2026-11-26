@@ -33,11 +33,31 @@ def project_dir() -> pathlib.Path:
 
 
 def load_env() -> dict[str, str]:
+    """Load environment from profile or .env file."""
+    # Determine env file: LLM_PROFILE > LLM_ENV_FILE > .env
+    if os.environ.get("LLM_PROFILE"):
+        env_path = project_dir() / "profiles" / f"{os.environ['LLM_PROFILE']}.env"
+    elif os.environ.get("LLM_ENV_FILE"):
+        env_path = pathlib.Path(os.environ["LLM_ENV_FILE"])
+    else:
+        env_path = project_dir() / ".env"
+
     env: dict[str, str] = {}
-    for line in (project_dir() / ".env").read_text().splitlines():
+    for line in env_path.read_text().splitlines():
         if "=" in line and not line.lstrip().startswith("#"):
             key, value = line.split("=", 1)
-            env[key] = value
+            env[key] = value.strip().strip('"').strip("'")
+
+    # Load secrets if present
+    secrets_path = project_dir() / ".secrets.env"
+    if secrets_path.exists():
+        for line in secrets_path.read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, value = line.split("=", 1)
+                value = value.strip().strip('"').strip("'")
+                if value:
+                    env[key] = value
+
     return env
 
 

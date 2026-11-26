@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 # shellcheck source=common.sh
+REQUIRE_API_KEY=1
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
 mode="full"
@@ -83,6 +84,24 @@ if [[ "$mode" == "full" ]]; then
     echo "Sleep mode enabled: idle GPUs are released through the admission proxy."
   fi
 
+  # Model-specific vLLM flags
+  if [[ "${LANGUAGE_MODEL_ONLY:-true}" == "true" ]]; then
+    extra_args+=(--language-model-only)
+  fi
+  if [[ -n "${REASONING_PARSER:-}" ]]; then
+    extra_args+=(--reasoning-parser "$REASONING_PARSER")
+  fi
+  if [[ "${ENABLE_AUTO_TOOL_CHOICE:-true}" == "true" ]]; then
+    extra_args+=(--enable-auto-tool-choice)
+  fi
+  if [[ -n "${TOOL_CALL_PARSER:-}" ]]; then
+    extra_args+=(--tool-call-parser "$TOOL_CALL_PARSER")
+  fi
+  if [[ -n "${VLLM_EXTRA_ARGS:-}" ]]; then
+    read -r -a vllm_extra_args <<<"$VLLM_EXTRA_ARGS"
+    extra_args+=("${vllm_extra_args[@]}")
+  fi
+
   echo "Starting $LLM_CONTAINER_NAME on GPU $GPU_IDS with TP=$TP_SIZE"
   container_docker run -d \
     --name "$LLM_CONTAINER_NAME" \
@@ -102,6 +121,8 @@ if [[ "$mode" == "full" ]]; then
     --log-driver json-file \
     --log-opt max-size=10m \
     --log-opt max-file=3 \
+    --label "llm.instance=$INSTANCE_NAME" \
+    --label "llm.profile=${LLM_PROFILE:-legacy}" \
     -e HOME=/cache/home \
     -e HF_HOME=/cache/huggingface \
     -e HF_HUB_OFFLINE=1 \
@@ -129,10 +150,6 @@ if [[ "$mode" == "full" ]]; then
     --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS" \
     --enable-chunked-prefill \
     --enable-prefix-caching \
-    --language-model-only \
-    --reasoning-parser qwen3 \
-    --enable-auto-tool-choice \
-    --tool-call-parser qwen3_coder \
     "${extra_args[@]}"
 fi
 
@@ -167,6 +184,8 @@ container_docker run -d \
   --log-driver json-file \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
+  --label "llm.instance=$INSTANCE_NAME" \
+  --label "llm.profile=${LLM_PROFILE:-legacy}" \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e "ADMISSION_LISTEN_HOST=0.0.0.0" \
   -e "ADMISSION_LISTEN_PORT=8000" \
