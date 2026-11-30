@@ -1,0 +1,116 @@
+{
+  "health": "",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "local-llm",
+        "object": "model",
+        "created": 1795786326,
+        "owned_by": "vllm",
+        "root": "/models/Qwen3.8-27B-FP8/c3a462cc3d38cf351f3b26cbd763469eeb74ef81",
+        "parent": null,
+        "max_model_len": 262144,
+        "permission": [
+          {
+            "id": "modelperm-b771c80dcbfb6196",
+            "object": "model_permission",
+            "created": 1795786326,
+            "allow_create_engine": false,
+            "allow_sampling": true,
+            "allow_logprobs": true,
+            "allow_search_indices": false,
+            "allow_view": true,
+            "allow_fine_tuning": false,
+            "organization": "*",
+            "group": null,
+            "is_blocking": false
+          }
+        ]
+      }
+    ]
+  },
+  "chat": {
+    "id": "chatcmpl-b793736dbca55d01",
+    "object": "chat.completion",
+    "created": 1795786326,
+    "model": "local-llm",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "你好",
+          "refusal": null,
+          "annotations": null,
+          "audio": null,
+          "function_call": null,
+          "reasoning": null
+        },
+        "logprobs": null,
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "token_ids": null,
+        "routed_experts": null
+      }
+    ],
+    "service_tier": null,
+    "system_fingerprint": "vllm-0.1.dev19754+g3a0914114-tp2-6254b487",
+    "usage": {
+      "prompt_tokens": 18,
+      "total_tokens": 20,
+      "completion_tokens": 2,
+      "prompt_tokens_details": null
+    },
+    "prompt_logprobs": null,
+    "prompt_token_ids": null,
+    "prompt_text": null,
+    "kv_transfer_params": null,
+    "ec_transfer_params": null,
+    "metrics": null
+  },
+  "admission": {
+    "service": "admission-proxy",
+    "long_request_threshold_tokens": 131072,
+    "max_concurrent_long_requests": 2,
+    "long_request_queue_capacity": 4,
+    "request_body_limit_bytes": 16777216,
+    "upstream": {
+      "scheme": "http",
+      "host": "llm-deployment-api",
+      "port": 8000
+    },
+    "active_long_requests": 0,
+    "waiting_long_requests": 0,
+    "active_short_requests": 0,
+    "total_long_requests": 12,
+    "total_short_requests": 2,
+    "queue_full_rejections": 0,
+    "queue_timeouts": 2,
+    "queue_timeout_seconds": 900.0,
+    "sleep": {
+      "enabled": true,
+      "state": "awake",
+      "idle_sleep_seconds": 300.0,
+      "sleep_level": 1,
+      "wake_on_request": true,
+      "inflight_requests": 0,
+      "idle_for_seconds": 23.3,
+      "sleep_count": 1,
+      "wake_count": 1,
+      "sleep_failures": 0,
+      "wake_failures": 0,
+      "wake_skips": 0,
+      "min_free_mib_per_gpu": 29000,
+      "last_free_mib_per_gpu": [
+        30390,
+        30390
+      ],
+      "last_sleep_ms": 12891.9,
+      "last_wake_ms": 426.6,
+      "last_error": null
+    }
+  },
+  "stream_event_count": 6,
+  "unauthorized_status": 401
+}

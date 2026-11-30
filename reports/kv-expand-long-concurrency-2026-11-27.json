@@ -1,0 +1,17 @@
+{
+  "per_request": {
+    "1": {
+      "status": 429,
+      "error": "{\"error\": {\"message\": \"Timed out waiting for a long-request slot\", \"type\": \"rate_limit_error\", \"code\": \"long_request_wait_timeout\", \"request_id\": \"e4d7abeccf10498aab7af482fcc7babf\"}}"
+    },
+    "2": {
+      "status": 429,
+      "error": "{\"error\": {\"message\": \"Timed out waiting for a long-request slot\", \"type\": \"rate_limit_error\", \"code\": \"long_request_wait_timeout\", \"request_id\": \"c974dfd8759340b8888907ea132486ce\"}}"
+    }
+  },
+  "observed_peak": {
+    "active_long": 2,
+    "waiting_long": 3,
+    "running": 2.0
+  }
+}

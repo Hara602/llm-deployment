@@ -2,7 +2,7 @@
 
 本项目使用 Docker 和 vLLM 提供兼容 OpenAI API 的本地文本推理服务。当前共使用 **4 张 RTX 5090**：`Qwen3.8-27B-FP8` 运行在 GPU 6、7（TP=2），两个 `Qwen3.5-9B` 副本运行在 GPU 0、1（TP=1），9B 双副本通过统一网关对外提供单一端点。
 
-**27B 当前状态：** 支持 262,144 token（256K）总上下文，通过接口冒烟和 40 项上线前质量门禁，结果为 38/40（95%）。算法、KV cache、代码、长上下文和近 256K 检索均已测试；两项已知失败是金额计算和英文精确标点。服务使用 `GPU_MEMORY_UTILIZATION=0.65`，每卡实际占用约 21.5 GiB。vLLM 前已增加 Python 长请求准入代理：128K 以上 context 同时只运行 1 条，额外请求最多排队 2 条。服务通过 Docker 的 `nvidia` runtime 运行，没有使用 CDI。结果见 [256K 验证报告](reports/context-256k-validation-2026-11-15.md)、[质量报告](reports/quality-report-2026-11-15.md)、[长请求并发验收](reports/admission-control-2026-11-15.md) 和 [部署报告](reports/deployment-report-2026-11-15.md)。
+**27B 当前状态（2026-11-27 起）：** GPU 6、7 独占，`GPU_MEMORY_UTILIZATION=0.90`，KV 池实测 **804,510 tokens**（满 256K 名义并发 3.07x），每卡唤醒占用约 28.6 GiB。262,144 token（256K）总上下文不变；40 项质量门禁最近一次全量结果为 38/40（95%，0.65 时期），扩容后已复测 256K 检索与超限拒绝（2/2）。长请求准入代理：**128K 以上 context 同时运行 2 条，额外请求最多排队 4 条**；短请求仍按 `MAX_NUM_SEQS=4` 并行。服务通过 Docker 的 `nvidia` runtime 运行，没有使用 CDI。扩容验收见 [KV 扩容报告](reports/kv-expansion-2026-11-27.md)；历史结果见 [256K 验证报告](reports/context-256k-validation-2026-11-15.md)、[质量报告](reports/quality-report-2026-11-15.md)、[长请求并发验收](reports/admission-control-2026-11-15.md) 和 [部署报告](reports/deployment-report-2026-11-15.md)。
 
 完整设计、资源边界、优化路线和验收标准见 [SPEC.md](SPEC.md)。
 
@@ -356,12 +356,12 @@ Qwen3.8 的模型配置原生声明 `max_position_embeddings=262144`，本项目
 ```text
 MAX_MODEL_LEN=262144
 MAX_NUM_SEQS=4
-MAX_NUM_BATCHED_TOKENS=4096
+MAX_NUM_BATCHED_TOKENS=8192
 KV_CACHE_DTYPE=fp8
-GPU_MEMORY_UTILIZATION=0.65
+GPU_MEMORY_UTILIZATION=0.90
 ```
 
-这个上限包含聊天模板、输入历史和输出；应用应保证 `模板 + 输入 + max_tokens <= 262144`。当前显存配置支持一条满 256K 请求和若干短请求，不保证四条满 256K 请求同时执行。模型无需额外配置 YaRN。
+这个上限包含聊天模板、输入历史和输出；应用应保证 `模板 + 输入 + max_tokens <= 262144`。当前 0.90 配置的 KV 池约 804,510 tokens，名义可容 3 条满 256K 请求；准入代理将长请求同时执行数限制为 2。模型无需额外配置 YaRN。
 
 `start.sh` 会创建两个容器：`llm-deployment-api` 通过 `--runtime=nvidia` 和 `NVIDIA_VISIBLE_DEVICES=0,1` 只看到 GPU 0、1；`llm-admission-proxy` 负责 token 估算、短请求直通和长请求限流。vLLM 不再发布宿主端口，只通过专用 Docker 网络供代理访问。首次启动需要加载约 28.77 GiB 的模型文件、编译内核和建立内存池，健康检查等待上限默认 15 分钟。容器日志：
 
@@ -444,12 +444,12 @@ Qwen3.8 默认开启思考。短回答验收时使用 `chat_template_kwargs.enab
 
 ```text
 LONG_REQUEST_THRESHOLD_TOKENS=131072
-MAX_CONCURRENT_LONG_REQUESTS=1
-LONG_REQUEST_QUEUE_CAPACITY=2
+MAX_CONCURRENT_LONG_REQUESTS=2
+LONG_REQUEST_QUEUE_CAPACITY=4
 LONG_REQUEST_QUEUE_TIMEOUT_SECONDS=900
 ```
 
-低于 131,072 token 的请求直接通过，仍由 vLLM 按 `MAX_NUM_SEQS=4` 调度。达到阈值的请求同时只运行 1 条，后续请求进入先进先出队列；队列已满返回 HTTP `429 long_request_queue_full`，等待超过 900 秒返回 `429 long_request_wait_timeout`。未声明输出预算的请求按长请求保守处理。
+低于 131,072 token 的请求直接通过，仍由 vLLM 按 `MAX_NUM_SEQS=4` 调度。达到阈值的请求同时运行 2 条，后续请求进入先进先出队列（容量 4）；队列已满返回 HTTP `429 long_request_queue_full`，等待超过 900 秒返回 `429 long_request_wait_timeout`。未声明输出预算的请求按长请求保守处理。
 
 `/v1/messages` 和 `/v1/responses` 保守地全部按单路长请求处理。可能绕过单请求队列的内部批量或特殊生成端点返回 HTTP `501`；项目支持的业务入口为 `/v1/chat/completions` 和 `/v1/completions`。
 
