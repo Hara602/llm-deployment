@@ -5,6 +5,7 @@ import json
 import socket
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -26,6 +27,7 @@ class FakeReplicaServer(ThreadingHTTPServer):
         self.name = name
         self.healthy = True
         self.fail_status: int | None = None
+        self.fail_body: dict | None = None
         self.max_model_len: int | None = None
         self.tokenize_count: int | None = None
         self.context_error = False
@@ -72,7 +74,10 @@ class FakeReplicaHandler(BaseHTTPRequestHandler):
                 }
             )
         if self.server.fail_status is not None:
-            self._json(self.server.fail_status, {"error": "unavailable"})
+            self._json(
+                self.server.fail_status,
+                self.server.fail_body or {"error": "unavailable"},
+            )
             return
         if self.server.context_error:
             self._json(400, {
@@ -138,6 +143,7 @@ class GatewayHarness:
         long_context_threshold: int = 0,
         capacities: list[int | None] | None = None,
         max_context_tokens: int = 0,
+        max_inflight: int = 0,
     ) -> None:
         self.upstreams = [
             replica_gateway.Upstream.parse(url) for url in upstream_urls
@@ -151,6 +157,7 @@ class GatewayHarness:
                 health_interval_seconds=0,
                 long_context_threshold=long_context_threshold,
                 max_context_tokens=max_context_tokens,
+                max_inflight=max_inflight,
             )
         )
         self.server = replica_gateway.GatewayHTTPServer(
@@ -325,15 +332,42 @@ class ContextRoutingTest(unittest.TestCase):
         self.addCleanup(close)
         return gateway, short_a, short_b, long_d
 
-    def test_short_request_goes_to_small_context_replica(self) -> None:
+    def test_short_request_can_use_any_replica(self) -> None:
         gateway, short_a, short_b, long_d = self.make_harness()
-        status, body, _ = gateway.post({
-            "messages": [{"role": "user", "content": "hi"}],
-            "max_tokens": 16,
-        })
-        self.assertEqual(status, 200)
-        self.assertIn(json.loads(body)["replica"], {"short-a", "short-b"})
-        self.assertEqual(long_d.requests, [])
+        seen = set()
+        for _ in range(9):
+            status, body, _ = gateway.post({
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 16,
+            })
+            self.assertEqual(status, 200)
+            seen.add(json.loads(body)["replica"])
+        self.assertEqual(seen, {"short-a", "short-b", "long-d"})
+
+    def test_short_request_prefers_healthy_replica(self) -> None:
+        gateway, short_a, short_b, long_d = self.make_harness()
+        short_a.healthy = False
+        gateway.upstreams[0].healthy = False
+        seen = set()
+        for _ in range(6):
+            status, body, _ = gateway.post({
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 16,
+            })
+            self.assertEqual(status, 200)
+            seen.add(json.loads(body)["replica"])
+        self.assertEqual(seen, {"short-b", "long-d"})
+        self.assertEqual(short_a.requests, [])
+
+    def test_long_request_never_falls_back_to_small_replica(self) -> None:
+        gateway, short_a, short_b, long_d = self.make_harness()
+        gateway.upstreams[2].healthy = False
+        long_d.tokenize_count = 8000
+        short_a.tokenize_count = 8000
+        chosen = gateway.state.pick(set(), estimated_context=8000)
+        self.assertIs(chosen, gateway.upstreams[2])
+        self.assertEqual(short_a.requests, [])
+        self.assertEqual(short_b.requests, [])
 
     def test_long_request_goes_to_large_context_replica(self) -> None:
         gateway, short_a, short_b, long_d = self.make_harness()
@@ -459,6 +493,90 @@ class ContextRoutingTest(unittest.TestCase):
         })
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["replica"], "long-d")
+
+
+class OverloadTest(unittest.TestCase):
+    def make_gateway(self, *, max_inflight: int):
+        replica_a = FakeReplicaServer("a")
+        replica_b = FakeReplicaServer("b")
+        servers = [replica_a, replica_b]
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        gateway = GatewayHarness(
+            [f"http://127.0.0.1:{server.server_address[1]}" for server in servers],
+            max_inflight=max_inflight,
+        )
+        for upstream in gateway.upstreams:
+            upstream.healthy = True
+
+        def close() -> None:
+            gateway.close()
+            for server in servers:
+                server.shutdown()
+                server.server_close()
+
+        self.addCleanup(close)
+        return gateway, replica_a, replica_b
+
+    def test_over_limit_request_gets_fast_429(self) -> None:
+        gateway, replica_a, replica_b = self.make_gateway(max_inflight=1)
+        gateway.state._active_requests = 1
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            gateway.post({"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(raised.exception.code, 429)
+        self.assertEqual(raised.exception.headers.get("Retry-After"), "5")
+        payload = json.loads(raised.exception.read().decode())
+        self.assertEqual(payload["error"]["code"], "gateway_overloaded")
+        self.assertEqual(replica_a.requests, [])
+        self.assertEqual(replica_b.requests, [])
+        self.assertEqual(gateway.state.routing_counters["overload_rejected"], 1)
+
+    def test_slot_is_released_after_request(self) -> None:
+        gateway, *_ = self.make_gateway(max_inflight=1)
+        for _ in range(3):
+            status, _, _ = gateway.post({
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+            self.assertEqual(status, 200)
+        deadline = time.monotonic() + 5
+        while gateway.state._active_requests != 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(gateway.state._active_requests, 0)
+
+    def test_stats_endpoint_not_rate_limited(self) -> None:
+        gateway, *_ = self.make_gateway(max_inflight=1)
+        gateway.state._active_requests = 1
+        status, body = gateway.get("/gateway/stats")
+        self.assertEqual(status, 200)
+        stats = json.loads(body)
+        self.assertEqual(stats["max_inflight"], 1)
+        self.assertEqual(stats["active_requests"], 1)
+
+    def test_queue_full_429_reroutes_to_other_replica(self) -> None:
+        gateway, replica_a, replica_b = self.make_gateway(max_inflight=0)
+        replica_a.fail_status = 429
+        replica_a.fail_body = {
+            "error": {"code": "long_request_queue_full", "message": "queue full"},
+        }
+        status, body, _ = gateway.post({
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["replica"], "b")
+        self.assertEqual(gateway.state.routing_counters["queue_full_reroutes"], 1)
+
+    def test_other_429_is_relayed_unchanged(self) -> None:
+        gateway, replica_a, replica_b = self.make_gateway(max_inflight=0)
+        replica_a.fail_status = 429
+        replica_a.fail_body = {"error": {"code": "some_other_limit"}}
+        replica_b.fail_status = 429
+        replica_b.fail_body = {"error": {"code": "some_other_limit"}}
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            gateway.post({"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(raised.exception.code, 429)
+        payload = json.loads(raised.exception.read().decode())
+        self.assertEqual(payload["error"]["code"], "some_other_limit")
+        self.assertEqual(gateway.state.routing_counters["queue_full_reroutes"], 0)
 
 
 if __name__ == "__main__":

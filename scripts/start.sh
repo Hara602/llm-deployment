@@ -113,6 +113,9 @@ if [[ "$mode" == "full" ]]; then
     if [[ "${SGLANG_PLE_OFFLOAD_EMBEDDING:-true}" == "true" ]]; then
       backend_command+=(--ple-offload-embedding)
     fi
+    if [[ "${SGLANG_MAX_QUEUED_REQUESTS:-0}" != "0" ]]; then
+      backend_command+=(--max-queued-requests "$SGLANG_MAX_QUEUED_REQUESTS")
+    fi
     if [[ "${SGLANG_DISABLE_RADIX_CACHE:-true}" == "true" ]]; then
       backend_command+=(--disable-radix-cache)
     fi

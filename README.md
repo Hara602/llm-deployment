@@ -4,8 +4,9 @@
 
 **当前部署（2026-12-06）：** `RadixArk/Qwen4-35B-A3B-NVFP4` 在 SGLang 上运行 **4 个单卡副本**（GPU 4、5、6、7，TP=1），对外通过定制网关提供单一端点 `http://127.0.0.1:18010/v1`，模型别名统一为 `qwen4-35b-a3b`：
 
-- **副本 A/B/C**（GPU 4/5/6，端口 18003/18004/18005）：启用 **MTP 投机解码**（NEXTN），上下文 171,520 tokens，承接 **156K 以下**的请求。
-- **副本 D**（GPU 7，端口 18006）：**关闭 MTP**，省出约 3.5 GiB draft 权重给 KV 池，上下文 262,144 tokens（256K），承接 **156K–256K** 的长请求。
+- **副本 A/B/C**（GPU 4/5/6，端口 18003/18004/18005）：启用 **MTP 投机解码**（NEXTN），上下文 171,520 tokens。
+- **副本 D**（GPU 7，端口 18006）：**关闭 MTP**，省出约 3.5 GiB draft 权重给 KV 池，上下文 262,144 tokens（256K）。
+- **156K 以下**的请求可发往**全部四个副本**（优先健康副本，最少在途 + 轮询）；**156K–256K** 的长请求**只发 D 副本**。
 - **超过 256K**（估算输入 + 输出 > 262,144 tokens）的请求由网关直接返回 `400 context_length_exceeded`，不触达任何副本。
 - 空闲释放采用**冷启动守护**：副本空闲 30 分钟后整容器停止归还 GPU，请求到达时自动冷启动（引擎自带 sleep 在当前 Qwen4 构建上会崩溃，已禁用）。
 
@@ -17,7 +18,7 @@
 
 ```text
 客户端 ──> 127.0.0.1:18010  定制网关 llm-qwen4-gateway（replica_gateway.py）
-              │  按估算 context 路由：<156K → A/B/C；156K–256K → D；>256K → 400
+              │  按估算 context 路由：<156K → A/B/C/D；156K–256K → 仅 D；>256K → 400
               ├─> llm-qwen4-35b-a3b-a-admission ──> llm-qwen4-35b-a3b-a-api (GPU 4, MTP, 171,520)
               ├─> llm-qwen4-35b-a3b-b-admission ──> llm-qwen4-35b-a3b-b-api (GPU 5, MTP, 171,520)
               ├─> llm-qwen4-35b-a3b-c-admission ──> llm-qwen4-35b-a3b-c-api (GPU 6, MTP, 171,520)
@@ -80,6 +81,7 @@ GATEWAY_PROFILE_C=qwen4-35b-a3b-c \
 GATEWAY_PROFILE_D=qwen4-35b-a3b-d \
 GATEWAY_LONG_CONTEXT_THRESHOLD=156000 \
 GATEWAY_MAX_CONTEXT_TOKENS=262144 \
+GATEWAY_MAX_INFLIGHT=16 \
 GATEWAY_COLDSTART_URL=http://127.0.0.1:18020 \
 bash scripts/gateway.sh start
 
@@ -102,10 +104,11 @@ python3 scripts/call.py --profile qwen4-35b-a3b-a "你好"
 
 1. **估算 context**：对 `/v1/chat/completions`、`/v1/completions` 调用任一健康副本的 `/tokenize` 精确计数（输入 token + `max_tokens`/`max_completion_tokens`，未声明输出时按 4096 预留）；`/v1/messages`、`/v1/responses` 或 tokenize 不可用时退化为保守字节启发式（`请求字节数 // 2 + 输出预留`，宁可高估进长池）。
 2. **超限拒绝**：估算值 > `GATEWAY_MAX_CONTEXT_TOKENS`（262,144）时直接返回 `400 context_length_exceeded`，附 `estimated_context_tokens`，不占用任何副本。
-3. **分池**：估算值 < `GATEWAY_LONG_CONTEXT_THRESHOLD`（156,000）→ 优先小上下文池（A/B/C，171,520）；≥ 156,000 → 大上下文池（D，262,144）。池内仍按最少在途请求 + 轮询选择。
-4. **降级与重试**：短请求在 A/B/C 全部不健康时可回退到任何健康副本（含 D）；长请求会等待 D 冷启动。某副本返回 `400 context_length_exceeded`（启发式低估时可能发生）自动改投更大容量的副本（计入 `context_reroutes`）；`502/503/504` 在响应开始前自动换副本重试。
+3. **分池**：估算值 < `GATEWAY_LONG_CONTEXT_THRESHOLD`（156,000）→ 全部四个副本都是候选（容量足够的健康副本优先）；≥ 156,000 → 只发最大容量副本（D，262,144）。池内按最少在途请求 + 轮询选择。
+4. **降级与重试**：短请求自动跳过不健康副本，四副本全停时等待冷启动；长请求**不会**因 D 不健康而回退到 A/B/C（容量不够），只等待 D 冷启动。某副本返回 `400 context_length_exceeded`（启发式低估时可能发生）自动改投更大容量的副本（计入 `context_reroutes`）；`502/503/504` 在响应开始前自动换副本重试。
 5. **冷启动联动**：目标副本已停止时，网关先调守护的 `/coldstart/ensure` 等待就绪再转发；生成请求前后通知 `/coldstart/begin`、`/coldstart/end`，保证长请求执行期间不会被空闲停止。
 6. **流式转发**：按 chunk 原样转发，不缓冲完整回答；`Authorization` 等请求头透传。
+7. **过载保护**：全局在途生成请求超过 `GATEWAY_MAX_INFLIGHT`（16）时直接返回 `429 gateway_overloaded` + `Retry-After: 5`，不排队；副本返回 `429 long_request_queue_full` 时自动换同池其他副本重试（计入 `queue_full_reroutes`）。引擎侧另有 `SGLANG_MAX_QUEUED_REQUESTS=8` 排队上限兜底（副本重启后生效）。客户端收到 429/503 应按 `Retry-After` 稍后重试。
 
 状态接口：
 
@@ -114,7 +117,7 @@ curl -s http://127.0.0.1:18010/gateway/stats | jq .    # 路由计数、各副�
 curl -s http://127.0.0.1:18010/gateway/health          # 有健康副本 200，否则 503
 ```
 
-`routing` 计数含义：`short`/`long` 按阈值分池次数、`heuristic_fallback` 字节启发式次数、`context_reroutes` 容量改投次数、`over_limit_rejected` 超限拒绝次数。
+`routing` 计数含义：`short`/`long` 按阈值分池次数、`heuristic_fallback` 字节启发式次数、`context_reroutes` 容量改投次数、`over_limit_rejected` 超限拒绝次数、`overload_rejected` 全局并发闸拒绝次数、`queue_full_reroutes` 队列满换副本次数。顶层 `active_requests`/`max_inflight` 为当前在途与上限。
 
 网关容器复用副本的 SGLang 镜像（只读挂载脚本，非 root、read-only rootfs），不占 GPU。全部副本停止时 `/gateway/health` 为 503、容器标记 `unhealthy`，这是预期状态；新请求会触发冷启动。
 

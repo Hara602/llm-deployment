@@ -20,6 +20,7 @@ COLDSTART_URL="${GATEWAY_COLDSTART_URL:-}"
 COLDSTART_TIMEOUT="${GATEWAY_COLDSTART_TIMEOUT_SECONDS:-900}"
 LONG_CONTEXT_THRESHOLD="${GATEWAY_LONG_CONTEXT_THRESHOLD:-0}"
 MAX_CONTEXT_TOKENS="${GATEWAY_MAX_CONTEXT_TOKENS:-0}"
+MAX_INFLIGHT="${GATEWAY_MAX_INFLIGHT:-0}"
 
 container_docker() {
   if docker info >/dev/null 2>&1; then
@@ -156,6 +157,9 @@ start_gateway() {
   fi
   if [[ "$MAX_CONTEXT_TOKENS" != "0" ]]; then
     routing_args+=(--max-context-tokens "$MAX_CONTEXT_TOKENS")
+  fi
+  if [[ "$MAX_INFLIGHT" != "0" ]]; then
+    routing_args+=(--max-inflight "$MAX_INFLIGHT")
   fi
 
   container_docker run -d \

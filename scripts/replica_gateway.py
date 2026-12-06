@@ -96,6 +96,7 @@ class GatewayConfig:
     long_context_threshold: int = 0
     tokenize_timeout_seconds: float = 30.0
     max_context_tokens: int = 0
+    max_inflight: int = 0
 
 
 class GatewayState:
@@ -114,7 +115,23 @@ class GatewayState:
             "heuristic_fallback": 0,
             "context_reroutes": 0,
             "over_limit_rejected": 0,
+            "overload_rejected": 0,
+            "queue_full_reroutes": 0,
         }
+        self._active_requests = 0
+
+    def try_enter(self) -> bool:
+        limit = self.config.max_inflight
+        with self._lock:
+            if limit > 0 and self._active_requests >= limit:
+                self.routing_counters["overload_rejected"] += 1
+                return False
+            self._active_requests += 1
+            return True
+
+    def leave(self) -> None:
+        with self._lock:
+            self._active_requests -= 1
 
     def pick(
         self,
@@ -137,36 +154,28 @@ class GatewayState:
                 ]
                 if fitting:
                     candidates = fitting
-                known_caps = sorted(
-                    {
-                        upstream.max_model_len
-                        for upstream in candidates
-                        if upstream.max_model_len
-                    }
-                )
-                capabilities = known_caps or [0]
-                if estimated_context < threshold or not known_caps:
-                    preferred_cap = capabilities[0]
+                if estimated_context >= threshold:
+                    largest_cap = max(
+                        (
+                            upstream.max_model_len
+                            for upstream in candidates
+                            if upstream.max_model_len
+                        ),
+                        default=0,
+                    )
+                    pool = [
+                        upstream for upstream in candidates
+                        if not upstream.max_model_len
+                        or upstream.max_model_len == largest_cap
+                    ]
                 else:
-                    preferred_cap = capabilities[-1]
-                preferred = [
-                    upstream for upstream in candidates
-                    if (upstream.max_model_len or preferred_cap) == preferred_cap
-                ]
-                healthy_preferred = [
-                    upstream for upstream in preferred
+                    pool = candidates
+                healthy_pool = [
+                    upstream for upstream in pool
                     if upstream.healthy is not False
                 ]
-                if healthy_preferred:
-                    pool = healthy_preferred
-                elif estimated_context >= threshold:
-                    pool = preferred
-                else:
-                    healthy_any = [
-                        upstream for upstream in candidates
-                        if upstream.healthy is not False
-                    ]
-                    pool = healthy_any or preferred
+                if healthy_pool:
+                    pool = healthy_pool
                 self.routing_counters[
                     "long" if estimated_context >= threshold else "short"
                 ] += 1
@@ -311,6 +320,8 @@ class GatewayState:
                 "service": "replica-gateway",
                 "long_context_threshold": self.config.long_context_threshold,
                 "max_context_tokens": self.config.max_context_tokens,
+                "max_inflight": self.config.max_inflight,
+                "active_requests": self._active_requests,
                 "routing": dict(self.routing_counters),
                 "upstreams": upstreams,
                 "healthy_upstreams": sum(
@@ -443,6 +454,22 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _send_json_with_headers(
+        self,
+        status: int,
+        payload: dict[str, Any],
+        extra_headers: dict[str, str],
+    ) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in extra_headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     def _read_request_body(self) -> bytes | None:
         if self.command in {"GET", "HEAD", "DELETE", "OPTIONS"}:
             return b""
@@ -487,6 +514,31 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         if body is None:
             return
         request_path = urlsplit(self.path).path
+        if request_path in GENERATION_PATHS:
+            if not self.server.state.try_enter():
+                self._send_json_with_headers(
+                    429,
+                    {
+                        "error": {
+                            "message": (
+                                "The gateway is at its concurrent request limit "
+                                f"({self.server.state.config.max_inflight}); retry later"
+                            ),
+                            "type": "rate_limit_error",
+                            "code": "gateway_overloaded",
+                        }
+                    },
+                    {"Retry-After": "5"},
+                )
+                return
+            try:
+                self._proxy_generation(request_path, body)
+            finally:
+                self.server.state.leave()
+            return
+        self._proxy_generation(request_path, body)
+
+    def _proxy_generation(self, request_path: str, body: bytes | None) -> None:
         estimated_context: int | None = None
         if request_path in GENERATION_PATHS:
             estimated_context = self.server.state.estimate_context(
@@ -558,6 +610,27 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
                         with self.server.state._lock:
                             self.server.state.routing_counters[
                                 "context_reroutes"
+                            ] += 1
+                        if upstream.profile:
+                            self.server.state.coldstart_notify(
+                                "/coldstart/end", upstream.profile
+                            )
+                        connection.close()
+                        continue
+                    self._relay_bytes(upstream, response, detail.encode("utf-8"))
+                    return
+                if (
+                    response.status == 429
+                    and request_path in GENERATION_PATHS
+                    and tried < len(upstreams)
+                ):
+                    detail = response.read(MAX_ERROR_BODY_BYTES).decode(
+                        "utf-8", errors="replace"
+                    )
+                    if "long_request_queue_full" in detail or "short_request_limit" in detail:
+                        with self.server.state._lock:
+                            self.server.state.routing_counters[
+                                "queue_full_reroutes"
                             ] += 1
                         if upstream.profile:
                             self.server.state.coldstart_notify(
@@ -733,6 +806,15 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--max-inflight",
+        type=int,
+        default=0,
+        help=(
+            "Global concurrent generation-request limit; requests above it "
+            "are rejected with 429 gateway_overloaded. 0 disables the check."
+        ),
+    )
+    parser.add_argument(
         "--upstream-profile",
         action="append",
         default=[],
@@ -757,6 +839,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--long-context-threshold must be zero or greater")
     if args.max_context_tokens < 0:
         parser.error("--max-context-tokens must be zero or greater")
+    if args.max_inflight < 0:
+        parser.error("--max-inflight must be zero or greater")
     return args
 
 
@@ -784,6 +868,7 @@ def main() -> int:
             long_context_threshold=args.long_context_threshold,
             tokenize_timeout_seconds=args.tokenize_timeout_seconds,
             max_context_tokens=args.max_context_tokens,
+            max_inflight=args.max_inflight,
         )
     )
     server = GatewayHTTPServer((args.host, args.port), state)
