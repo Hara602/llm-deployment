@@ -83,8 +83,7 @@ class ProfileFilesTest(unittest.TestCase):
         self.assertTrue((PROFILES_DIR / "qwen3.8-27b.env").is_file())
         self.assertTrue((PROFILES_DIR / "qwen3.5-9b-a.env").is_file())
         self.assertTrue((PROFILES_DIR / "qwen3.5-9b-b.env").is_file())
-        self.assertTrue((PROFILES_DIR / "qwen4-35b-a3b.env").is_file())
-        for suffix in ("b", "c", "d"):
+        for suffix in ("a", "b", "c", "d"):
             self.assertTrue(
                 (PROFILES_DIR / f"qwen4-35b-a3b-{suffix}.env").is_file()
             )
@@ -100,7 +99,7 @@ class ProfileFilesTest(unittest.TestCase):
                 self.assertEqual(missing, set(), f"{path.name} missing {missing}")
 
     def test_sglang_profile_matches_the_deployment_plan(self) -> None:
-        profile = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b.env")
+        profile = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b-a.env")
         self.assertEqual(profile["ENGINE"], "sglang")
         self.assertEqual(profile["SGLANG_IMAGE"], "lmsysorg/sglang:qwen4")
         self.assertEqual(
@@ -128,7 +127,7 @@ class ProfileFilesTest(unittest.TestCase):
             suffix: parse_env_file(PROFILES_DIR / f"qwen4-35b-a3b-{suffix}.env")
             for suffix in ("b", "c", "d")
         }
-        primary = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b.env")
+        primary = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b-a.env")
         expected_gpus = {"b": "5", "c": "6", "d": "7"}
         expected_ports = {"b": "18004", "c": "18005", "d": "18006"}
         for suffix, profile in replicas.items():
@@ -252,10 +251,10 @@ class ProfileLoadingTest(unittest.TestCase):
         )
 
     def test_sglang_profile_loads_with_data_model_root(self) -> None:
-        result = source_profile("qwen4-35b-a3b", "ENGINE_IMAGE")
+        result = source_profile("qwen4-35b-a3b-a", "ENGINE_IMAGE")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "lmsysorg/sglang:qwen4")
-        result = source_profile("qwen4-35b-a3b", "MODEL_DIR")
+        result = source_profile("qwen4-35b-a3b-a", "MODEL_DIR")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout,
