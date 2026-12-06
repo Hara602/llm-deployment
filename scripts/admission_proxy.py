@@ -31,36 +31,52 @@ CONSERVATIVE_LONG_ENDPOINTS = {
     "/v1/responses",
 }
 BLOCKED_BATCH_ENDPOINTS = {
+    "/generate",
     "/generative_scoring",
     "/inference/v1/generate",
     "/invocations",
     "/v1/chat/completions/batch",
 }
-# Operator and development endpoints of the vLLM server. Sleep mode requires
-# VLLM_SERVER_DEV_MODE=1, which exposes these routes without API-key checks.
+# Operator and development endpoints of the vLLM / SGLang server. vLLM sleep
+# mode requires VLLM_SERVER_DEV_MODE=1, which exposes these routes without
+# API-key checks; SGLang guards its control routes with SGLANG_ADMIN_API_KEY.
 # The backend is only reachable from the admission proxy, so the proxy must
 # reject them before forwarding.
 INTERNAL_ONLY_ENDPOINTS = {
     "/abort_requests",
     "/collective_rpc",
+    "/continue_generation",
+    "/destroy_weights_update_group",
     "/finish_weight_update",
+    "/flush_cache",
+    "/get_internal_state",
     "/get_world_size",
+    "/init_weights_update_group",
     "/init_weight_transfer_engine",
     "/is_paused",
     "/is_sleeping",
     "/pause",
+    "/pause_generation",
+    "/release_memory_occupation",
     "/reset_encoder_cache",
     "/reset_mm_cache",
     "/reset_prefix_cache",
     "/resume",
+    "/resume_memory_occupation",
     "/server_info",
+    "/set_internal_state",
     "/sleep",
+    "/slow_down",
     "/start_draft_weight_update",
     "/start_profile",
     "/start_weight_update",
     "/stop_profile",
     "/update_weight_version",
     "/update_weights",
+    "/update_weights_from_disk",
+    "/update_weights_from_distributed",
+    "/update_weights_from_instance",
+    "/update_weights_from_tensor",
     "/wake_up",
     "/weight_info",
 }
@@ -308,9 +324,15 @@ class UpstreamUnavailable(RuntimeError):
 
 
 class TokenEstimator:
-    def __init__(self, upstream: Upstream, timeout_seconds: float) -> None:
+    def __init__(
+        self,
+        upstream: Upstream,
+        timeout_seconds: float,
+        max_model_len_limit: int | None = None,
+    ) -> None:
         self.upstream = upstream
         self.timeout_seconds = timeout_seconds
+        self.max_model_len_limit = max_model_len_limit
 
     def estimate(
         self,
@@ -329,6 +351,13 @@ class TokenEstimator:
             prompt_counts, max_model_len = self._completion_prompt_tokens(
                 request_document,
                 headers,
+            )
+
+        if self.max_model_len_limit is not None:
+            max_model_len = (
+                self.max_model_len_limit
+                if max_model_len is None
+                else min(max_model_len, self.max_model_len_limit)
             )
 
         truncate_at = request_document.get("truncate_prompt_tokens")
@@ -620,8 +649,12 @@ class EngineSleepController:
         wake_on_request: bool,
         min_free_mib_per_gpu: int = 0,
         gpu_free_mib_provider: "Callable[[], list[int]] | None" = None,
+        engine: str = "vllm",
+        admin_api_key: str | None = None,
     ) -> None:
         self.upstream = upstream
+        self.engine = engine
+        self.admin_api_key = admin_api_key
         self.enabled = enabled
         self.idle_seconds = idle_seconds
         self.level = level
@@ -865,10 +898,20 @@ class EngineSleepController:
                 self._condition.notify_all()
                 return
         try:
-            self._call_backend(
-                f"/sleep?level={level}&mode=wait",
-                self.transition_timeout_seconds,
-            )
+            if self.engine == "sglang":
+                self._call_backend(
+                    "/release_memory_occupation",
+                    self.transition_timeout_seconds,
+                    body=json.dumps(
+                        {"tags": ["kv_cache", "weights"]}
+                    ).encode("utf-8"),
+                    auth=True,
+                )
+            else:
+                self._call_backend(
+                    f"/sleep?level={level}&mode=wait",
+                    self.transition_timeout_seconds,
+                )
         except RuntimeError as exc:
             with self._condition:
                 self._state = SLEEP_STATE_AWAKE
@@ -899,7 +942,17 @@ class EngineSleepController:
         started = time.monotonic()
         error: str | None = None
         try:
-            self._call_backend("/wake_up", self.transition_timeout_seconds)
+            if self.engine == "sglang":
+                self._call_backend(
+                    "/resume_memory_occupation",
+                    self.transition_timeout_seconds,
+                    body=json.dumps(
+                        {"tags": ["kv_cache", "weights"]}
+                    ).encode("utf-8"),
+                    auth=True,
+                )
+            else:
+                self._call_backend("/wake_up", self.transition_timeout_seconds)
         except RuntimeError as exc:
             error = str(exc)
         with self._condition:
@@ -937,6 +990,30 @@ class EngineSleepController:
             )
 
     def _sync_backend_state(self) -> None:
+        if self.engine == "sglang":
+            # SGLang has no /is_sleeping. Resume is idempotent (it only
+            # restores tags that were released), so one call guarantees the
+            # engine is awake after a proxy restart.
+            try:
+                self._call_backend(
+                    "/resume_memory_occupation",
+                    self.transition_timeout_seconds,
+                    body=json.dumps(
+                        {"tags": ["kv_cache", "weights"]}
+                    ).encode("utf-8"),
+                    auth=True,
+                )
+            except RuntimeError as exc:
+                print(
+                    f"could not resume engine on startup: {exc}",
+                    flush=True,
+                )
+                return
+            with self._condition:
+                self._state = SLEEP_STATE_AWAKE
+                self._last_activity = time.monotonic()
+            print("engine resume on startup completed; engine is awake", flush=True)
+            return
         try:
             document = self._get_backend_json("/is_sleeping", 10.0)
         except RuntimeError as exc:
@@ -948,14 +1025,26 @@ class EngineSleepController:
                 self._last_activity = time.monotonic()
             print("engine is already asleep; wake-on-request is armed", flush=True)
 
-    def _call_backend(self, path: str, timeout: float) -> None:
+    def _call_backend(
+        self,
+        path: str,
+        timeout: float,
+        body: bytes | None = None,
+        auth: bool = False,
+    ) -> None:
         connection = self.upstream.connection(timeout)
         try:
+            payload = body if body is not None else b""
+            headers = {"Content-Length": str(len(payload))}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            if auth and self.admin_api_key:
+                headers["Authorization"] = f"Bearer {self.admin_api_key}"
             connection.request(
                 "POST",
                 self.upstream.path(path),
-                body=b"",
-                headers={"Content-Length": "0"},
+                body=payload,
+                headers=headers,
             )
             response = connection.getresponse()
             body = response.read()
@@ -1010,6 +1099,9 @@ class ProxyConfig:
     wake_on_request: bool = True
     min_free_mib_per_gpu: int = 0
     gpu_free_mib_provider: Any = None
+    engine: str = "vllm"
+    admin_api_key: str | None = None
+    max_model_len: int | None = None
 
 
 class AdmissionHTTPServer(ThreadingHTTPServer):
@@ -1030,6 +1122,7 @@ class AdmissionHTTPServer(ThreadingHTTPServer):
         self.estimator = TokenEstimator(
             config.upstream,
             config.tokenizer_timeout_seconds,
+            max_model_len_limit=config.max_model_len,
         )
         self.sleep_controller = EngineSleepController(
             config.upstream,
@@ -1043,6 +1136,8 @@ class AdmissionHTTPServer(ThreadingHTTPServer):
             wake_on_request=config.wake_on_request,
             min_free_mib_per_gpu=config.min_free_mib_per_gpu,
             gpu_free_mib_provider=config.gpu_free_mib_provider,
+            engine=config.engine,
+            admin_api_key=config.admin_api_key,
         )
         super().__init__(server_address, AdmissionRequestHandler)
         self.sleep_controller.start()
@@ -1787,6 +1882,25 @@ def parse_args() -> argparse.Namespace:
             "0 disables the check."
         ),
     )
+    parser.add_argument(
+        "--engine",
+        default=setting("ENGINE", "vllm"),
+        choices=("vllm", "sglang"),
+    )
+    parser.add_argument(
+        "--max-model-len",
+        type=int,
+        default=(
+            positive_int(setting("MAX_MODEL_LEN", "0"), "MAX_MODEL_LEN")
+            if setting("MAX_MODEL_LEN", "0") != "0"
+            else None
+        ),
+        help=(
+            "Clamp the context limit reported by the backend tokenizer. "
+            "SGLang reports the tokenizer maximum instead of the served "
+            "context length, so the proxy must enforce MAX_MODEL_LEN itself."
+        ),
+    )
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -1809,6 +1923,13 @@ def parse_args() -> argparse.Namespace:
         )
     if args.idle_sleep_seconds > 0 and not args.sleep_enabled:
         parser.error("--idle-sleep-seconds requires --sleep-enabled")
+    admin_api_key = setting("SGLANG_ADMIN_API_KEY", "") or None
+    if args.engine == "sglang" and args.sleep_enabled and not admin_api_key:
+        parser.error(
+            "SGLANG_ADMIN_API_KEY is required for SGLang sleep mode "
+            "(release/resume endpoints use admin authentication)"
+        )
+    args.admin_api_key = admin_api_key
     return args
 
 
@@ -1838,6 +1959,9 @@ def main() -> int:
         sleep_transition_timeout_seconds=args.sleep_transition_timeout_seconds,
         wake_on_request=args.wake_on_request,
         min_free_mib_per_gpu=args.min_free_mib_per_gpu,
+        engine=args.engine,
+        admin_api_key=args.admin_api_key,
+        max_model_len=args.max_model_len,
     )
     server = AdmissionHTTPServer(
         (config.listen_host, config.listen_port),
@@ -1852,12 +1976,14 @@ def main() -> int:
     print(
         json.dumps({
             "service": "admission-proxy",
+            "engine": config.engine,
             "listen": f"{config.listen_host}:{config.listen_port}",
             "upstream": args.upstream,
             "long_request_threshold_tokens": config.long_threshold,
             "max_concurrent_long_requests": config.max_long_requests,
             "long_request_queue_capacity": config.queue_capacity,
             "long_request_queue_timeout_seconds": config.queue_timeout_seconds,
+            "max_model_len": config.max_model_len,
             "sleep": {
                 "enabled": config.sleep_enabled,
                 "idle_sleep_seconds": config.idle_sleep_seconds,

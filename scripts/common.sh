@@ -58,7 +58,26 @@ if [[ -f "$SECRETS_FILE" ]]; then
   done < "$SECRETS_FILE"
 fi
 
-: "${VLLM_IMAGE:?VLLM_IMAGE is required}"
+: "${ENGINE:=vllm}"
+case "$ENGINE" in
+  vllm)
+    : "${VLLM_IMAGE:?VLLM_IMAGE is required}"
+    ENGINE_IMAGE="$VLLM_IMAGE"
+    ENGINE_IMAGE_DIGEST="${VLLM_IMAGE_DIGEST:-}"
+    ENGINE_IMAGE_MIRROR="${VLLM_IMAGE_MIRROR:-docker.m.daocloud.io}"
+    ;;
+  sglang)
+    : "${SGLANG_IMAGE:?SGLANG_IMAGE is required}"
+    ENGINE_IMAGE="$SGLANG_IMAGE"
+    ENGINE_IMAGE_DIGEST="${SGLANG_IMAGE_DIGEST:-}"
+    ENGINE_IMAGE_MIRROR="${SGLANG_IMAGE_MIRROR:-docker.io}"
+    ;;
+  *)
+    echo "Unsupported ENGINE: $ENGINE (use vllm or sglang)." >&2
+    exit 2
+    ;;
+esac
+export ENGINE ENGINE_IMAGE ENGINE_IMAGE_DIGEST ENGINE_IMAGE_MIRROR
 : "${MODEL_ID:?MODEL_ID is required}"
 : "${MODEL_REVISION:?MODEL_REVISION is required}"
 : "${DTYPE:?DTYPE is required}"
@@ -98,6 +117,22 @@ fi
 : "${TOOL_CALL_PARSER:=qwen3_coder}"
 : "${VLLM_EXTRA_ARGS:=}"
 
+# SGLang flags (defaults follow the official RTX 5090 NVFP4+MTP recipe)
+: "${SGLANG_MAX_TOTAL_TOKENS:=16384}"
+: "${SGLANG_PLE_OFFLOAD_EMBEDDING:=true}"
+: "${SGLANG_DISABLE_RADIX_CACHE:=true}"
+: "${SGLANG_SPECULATIVE_ALGORITHM=NEXTN}"
+: "${SGLANG_SPECULATIVE_NUM_STEPS:=3}"
+: "${SGLANG_SPECULATIVE_EAGLE_TOPK:=1}"
+: "${SGLANG_SPECULATIVE_NUM_DRAFT_TOKENS:=4}"
+: "${SGLANG_QSA_INDEXER_DTYPE:=fp8_e4m3}"
+: "${SGLANG_LINEAR_ATTN_PREFILL_BACKEND:=flashinfer}"
+: "${SGLANG_LINEAR_ATTN_DECODE_BACKEND:=flashinfer}"
+: "${SGLANG_MAMBA_SSM_DTYPE:=bfloat16}"
+: "${SGLANG_CUDA_GRAPH_MAX_BS_DECODE:=4}"
+: "${SGLANG_CUDA_GRAPH_BACKEND_PREFILL:=disabled}"
+: "${SGLANG_EXTRA_ARGS:=}"
+
 : "${INSTANCE_NAME:=$LLM_SERVED_MODEL_NAME}"
 export INSTANCE_NAME
 if [[ -n "${LLM_PROFILE:-}" ]]; then
@@ -123,9 +158,11 @@ GPU_DOCKER_ARGS=(
 )
 
 MODEL_SNAPSHOT_NAME="${MODEL_ID##*/}"
-MODEL_DIR="$PROJECT_DIR/models/$MODEL_SNAPSHOT_NAME/$MODEL_REVISION"
-MODEL_MOUNT="$PROJECT_DIR/models"
-CACHE_MOUNT="$PROJECT_DIR/cache"
+: "${MODEL_ROOT:=$PROJECT_DIR/models}"
+: "${CACHE_ROOT:=$PROJECT_DIR/cache}"
+MODEL_DIR="$MODEL_ROOT/$MODEL_SNAPSHOT_NAME/$MODEL_REVISION"
+MODEL_MOUNT="$MODEL_ROOT"
+CACHE_MOUNT="$CACHE_ROOT"
 
 container_docker() {
   if docker info >/dev/null 2>&1; then

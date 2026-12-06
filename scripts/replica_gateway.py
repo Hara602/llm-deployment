@@ -36,6 +36,12 @@ HOP_BY_HOP_HEADERS = {
 }
 RETRYABLE_STATUS = {502, 503, 504}
 MAX_ERROR_BODY_BYTES = 1_048_576
+GENERATION_PATHS = {
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/messages",
+    "/v1/responses",
+}
 
 
 @dataclass
@@ -43,6 +49,8 @@ class Upstream:
     url: str
     host: str
     port: int
+    profile: str | None = None
+    max_model_len: int | None = None
     healthy: bool | None = None
     inflight: int = 0
     total_requests: int = 0
@@ -66,6 +74,8 @@ class Upstream:
     def snapshot(self) -> dict[str, Any]:
         return {
             "url": self.url,
+            "profile": self.profile,
+            "max_model_len": self.max_model_len,
             "healthy": self.healthy,
             "inflight": self.inflight,
             "total_requests": self.total_requests,
@@ -81,6 +91,11 @@ class GatewayConfig:
     max_request_bytes: int = 16 * 1024 * 1024
     health_interval_seconds: float = 30.0
     health_timeout_seconds: float = 5.0
+    coldstart_url: str | None = None
+    coldstart_timeout_seconds: float = 900.0
+    long_context_threshold: int = 0
+    tokenize_timeout_seconds: float = 30.0
+    max_context_tokens: int = 0
 
 
 class GatewayState:
@@ -93,8 +108,19 @@ class GatewayState:
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({})
         )
+        self.routing_counters = {
+            "short": 0,
+            "long": 0,
+            "heuristic_fallback": 0,
+            "context_reroutes": 0,
+            "over_limit_rejected": 0,
+        }
 
-    def pick(self, excluded: set[int]) -> Upstream | None:
+    def pick(
+        self,
+        excluded: set[int],
+        estimated_context: int | None = None,
+    ) -> Upstream | None:
         with self._lock:
             candidates = [
                 upstream for upstream in self.config.upstreams
@@ -102,11 +128,54 @@ class GatewayState:
             ]
             if not candidates:
                 return None
-            healthy = [
-                upstream for upstream in candidates
-                if upstream.healthy is not False
-            ]
-            pool = healthy or candidates
+            threshold = self.config.long_context_threshold
+            if estimated_context is not None and threshold > 0:
+                fitting = [
+                    upstream for upstream in candidates
+                    if upstream.max_model_len is None
+                    or estimated_context <= upstream.max_model_len
+                ]
+                if fitting:
+                    candidates = fitting
+                known_caps = sorted(
+                    {
+                        upstream.max_model_len
+                        for upstream in candidates
+                        if upstream.max_model_len
+                    }
+                )
+                capabilities = known_caps or [0]
+                if estimated_context < threshold or not known_caps:
+                    preferred_cap = capabilities[0]
+                else:
+                    preferred_cap = capabilities[-1]
+                preferred = [
+                    upstream for upstream in candidates
+                    if (upstream.max_model_len or preferred_cap) == preferred_cap
+                ]
+                healthy_preferred = [
+                    upstream for upstream in preferred
+                    if upstream.healthy is not False
+                ]
+                if healthy_preferred:
+                    pool = healthy_preferred
+                elif estimated_context >= threshold:
+                    pool = preferred
+                else:
+                    healthy_any = [
+                        upstream for upstream in candidates
+                        if upstream.healthy is not False
+                    ]
+                    pool = healthy_any or preferred
+                self.routing_counters[
+                    "long" if estimated_context >= threshold else "short"
+                ] += 1
+            else:
+                healthy = [
+                    upstream for upstream in candidates
+                    if upstream.healthy is not False
+                ]
+                pool = healthy or candidates
             least_inflight = min(upstream.inflight for upstream in pool)
             pool = [
                 upstream for upstream in pool
@@ -115,6 +184,114 @@ class GatewayState:
             chosen = pool[self._rotation % len(pool)]
             self._rotation += 1
             return chosen
+
+    def estimate_context(
+        self,
+        path: str,
+        body: bytes,
+        headers: dict[str, str],
+    ) -> int | None:
+        """Estimate prompt+output tokens for routing.
+
+        Exact count via /tokenize on any healthy replica when possible;
+        otherwise a conservative byte-based heuristic (UTF-8 text averages
+        >= 2 bytes per token, so bytes//2 overestimates and errs toward the
+        long-context pool).
+        """
+        if self.config.long_context_threshold <= 0:
+            return None
+        try:
+            document = json.loads(body)
+            if not isinstance(document, dict):
+                return None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return None
+        output = document.get("max_completion_tokens")
+        if output is None:
+            output = document.get("max_tokens")
+        try:
+            output_reserve = max(int(output), 0) if output is not None else 4096
+        except (TypeError, ValueError):
+            output_reserve = 4096
+
+        prompt_tokens = self._tokenize_prompt(path, document, headers)
+        if prompt_tokens is None:
+            with self._lock:
+                self.routing_counters["heuristic_fallback"] += 1
+            return len(body) // 2 + output_reserve
+        return prompt_tokens + output_reserve
+
+    def over_context_limit(self, estimated_context: int | None) -> bool:
+        limit = self.config.max_context_tokens
+        if limit <= 0 or estimated_context is None:
+            return False
+        return estimated_context > limit
+
+    def _tokenize_prompt(
+        self,
+        path: str,
+        document: dict[str, Any],
+        headers: dict[str, str],
+    ) -> int | None:
+        if path == "/v1/chat/completions":
+            messages = document.get("messages")
+            if not isinstance(messages, list):
+                return None
+            tokenize_document: dict[str, Any] = {
+                "model": document.get("model"),
+                "messages": messages,
+                "add_generation_prompt": True,
+                "add_special_tokens": False,
+            }
+            for key in ("chat_template_kwargs", "tools"):
+                if key in document:
+                    tokenize_document[key] = document[key]
+        elif path == "/v1/completions":
+            prompt = document.get("prompt")
+            if isinstance(prompt, list) and all(
+                isinstance(item, int) for item in prompt
+            ):
+                return len(prompt)
+            if not isinstance(prompt, str):
+                return None
+            tokenize_document = {
+                "model": document.get("model"),
+                "prompt": prompt,
+                "add_special_tokens": True,
+            }
+        else:
+            return None
+
+        with self._lock:
+            healthy = [
+                upstream for upstream in self.config.upstreams
+                if upstream.healthy is not False
+            ]
+        if not healthy:
+            return None
+        target = min(healthy, key=lambda upstream: upstream.inflight)
+        payload = json.dumps(tokenize_document, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            f"{target.url}/tokenize",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                **{
+                    key: value for key, value in headers.items()
+                    if key.lower() == "authorization"
+                },
+            },
+            method="POST",
+        )
+        try:
+            with self._opener.open(
+                request, timeout=self.config.tokenize_timeout_seconds
+            ) as response:
+                result = json.loads(response.read())
+            count = int(result["count"])
+            return count if count >= 0 else None
+        except (OSError, urllib.error.URLError, ValueError, KeyError, json.JSONDecodeError):
+            return None
 
     def mark_success(self, upstream: Upstream) -> None:
         with self._lock:
@@ -132,6 +309,9 @@ class GatewayState:
             upstreams = [upstream.snapshot() for upstream in self.config.upstreams]
             return {
                 "service": "replica-gateway",
+                "long_context_threshold": self.config.long_context_threshold,
+                "max_context_tokens": self.config.max_context_tokens,
+                "routing": dict(self.routing_counters),
                 "upstreams": upstreams,
                 "healthy_upstreams": sum(
                     1 for upstream in upstreams
@@ -178,6 +358,28 @@ class GatewayState:
         with self._lock:
             upstream.healthy = healthy
         return healthy
+
+    def coldstart_notify(self, endpoint: str, profile: str | None) -> None:
+        base = self.config.coldstart_url
+        if not base or not profile:
+            return
+        payload = json.dumps({"profile": profile}).encode("utf-8")
+        request = urllib.request.Request(
+            base.rstrip("/") + endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        timeout = (
+            self.config.coldstart_timeout_seconds
+            if endpoint == "/coldstart/ensure"
+            else 10.0
+        )
+        try:
+            with self._opener.open(request, timeout=timeout) as response:
+                response.read()
+        except (OSError, urllib.error.URLError) as exc:
+            print(f"coldstart notify failed for {profile}: {exc}", flush=True)
 
 
 class GatewayHTTPServer(ThreadingHTTPServer):
@@ -284,15 +486,50 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         body = self._read_request_body()
         if body is None:
             return
+        request_path = urlsplit(self.path).path
+        estimated_context: int | None = None
+        if request_path in GENERATION_PATHS:
+            estimated_context = self.server.state.estimate_context(
+                request_path, body or b"", self._forward_headers(body)
+            )
+        if self.server.state.over_context_limit(estimated_context):
+            with self.server.state._lock:
+                self.server.state.routing_counters["over_limit_rejected"] += 1
+            self._send_json(
+                400,
+                {
+                    "error": {
+                        "message": (
+                            "Request exceeds the deployment context limit "
+                            f"({self.server.state.config.max_context_tokens} tokens)"
+                        ),
+                        "type": "invalid_request_error",
+                        "code": "context_length_exceeded",
+                        "estimated_context_tokens": estimated_context,
+                    }
+                },
+            )
+            return
         upstreams = self.server.state.config.upstreams
         excluded: set[int] = set()
         tried = 0
         while tried < len(upstreams):
-            upstream = self.server.state.pick(excluded)
+            upstream = self.server.state.pick(excluded, estimated_context)
             if upstream is None:
                 break
             excluded.add(id(upstream))
             tried += 1
+            if upstream.healthy is False and upstream.profile:
+                if request_path in GENERATION_PATHS:
+                    self.server.state.coldstart_notify("/coldstart/ensure", upstream.profile)
+                    self.server.state.check_health(upstream)
+                    if upstream.healthy is False:
+                        continue
+                else:
+                    continue
+            is_generation = request_path in GENERATION_PATHS
+            if is_generation and upstream.profile:
+                self.server.state.coldstart_notify("/coldstart/begin", upstream.profile)
             with self.server.state._lock:
                 upstream.inflight += 1
             connection: http.client.HTTPConnection | None = None
@@ -310,6 +547,27 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
                 )
                 response = connection.getresponse()
                 if (
+                    response.status == 400
+                    and request_path in GENERATION_PATHS
+                    and tried < len(upstreams)
+                ):
+                    detail = response.read(MAX_ERROR_BODY_BYTES).decode(
+                        "utf-8", errors="replace"
+                    )
+                    if "context_length_exceeded" in detail:
+                        with self.server.state._lock:
+                            self.server.state.routing_counters[
+                                "context_reroutes"
+                            ] += 1
+                        if upstream.profile:
+                            self.server.state.coldstart_notify(
+                                "/coldstart/end", upstream.profile
+                            )
+                        connection.close()
+                        continue
+                    self._relay_bytes(upstream, response, detail.encode("utf-8"))
+                    return
+                if (
                     response.status in RETRYABLE_STATUS
                     and tried < len(upstreams)
                 ):
@@ -320,13 +578,19 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
                         upstream, f"HTTP {response.status}: {detail}"
                     )
                     connection.close()
+                    if is_generation and upstream.profile:
+                        self.server.state.coldstart_notify("/coldstart/end", upstream.profile)
                     continue
                 self._relay(upstream, response)
+                if is_generation and upstream.profile:
+                    self.server.state.coldstart_notify("/coldstart/end", upstream.profile)
                 return
             except (OSError, http.client.HTTPException) as exc:
                 self.server.state.mark_failure(
                     upstream, f"{type(exc).__name__}: {exc}"
                 )
+                if is_generation and upstream.profile:
+                    self.server.state.coldstart_notify("/coldstart/end", upstream.profile)
                 if connection is not None:
                     connection.close()
                 if self._response_started:
@@ -348,6 +612,26 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
                 }
             },
         )
+
+    def _relay_bytes(
+        self,
+        upstream: Upstream,
+        response: http.client.HTTPResponse,
+        body: bytes,
+    ) -> None:
+        self._response_started = True
+        self.send_response(response.status, response.reason)
+        for name, value in response.getheaders():
+            if name.lower() in HOP_BY_HOP_HEADERS:
+                continue
+            if name.lower() == "content-length":
+                continue
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        response.close()
 
     def _relay(
         self,
@@ -415,6 +699,45 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=16 * 1024 * 1024,
     )
+    parser.add_argument(
+        "--coldstart-url",
+        default=None,
+        help="Base URL of coldstart_guard.py; enables idle-stop/cold-start.",
+    )
+    parser.add_argument("--coldstart-timeout-seconds", type=float, default=900.0)
+    parser.add_argument(
+        "--long-context-threshold",
+        type=int,
+        default=0,
+        help=(
+            "Route requests with estimated context >= this many tokens to "
+            "the largest-context replicas; 0 disables context routing."
+        ),
+    )
+    parser.add_argument(
+        "--upstream-max-model-len",
+        action="append",
+        type=int,
+        default=[],
+        help="Context capacity per --upstream, in the same order. Repeatable.",
+    )
+    parser.add_argument("--tokenize-timeout-seconds", type=float, default=30.0)
+    parser.add_argument(
+        "--max-context-tokens",
+        type=int,
+        default=0,
+        help=(
+            "Hard deployment-wide context ceiling; requests estimated above "
+            "it are rejected with 400 before any replica is contacted. "
+            "0 disables the check."
+        ),
+    )
+    parser.add_argument(
+        "--upstream-profile",
+        action="append",
+        default=[],
+        help="Profile name per --upstream, in the same order. Repeatable.",
+    )
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -426,6 +749,14 @@ def parse_args() -> argparse.Namespace:
         parser.error("--health-timeout-seconds must be positive")
     if args.max_request_bytes <= 0:
         parser.error("--max-request-bytes must be positive")
+    if args.upstream_profile and len(args.upstream_profile) != len(args.upstream):
+        parser.error("--upstream-profile count must match --upstream count")
+    if args.upstream_max_model_len and len(args.upstream_max_model_len) != len(args.upstream):
+        parser.error("--upstream-max-model-len count must match --upstream count")
+    if args.long_context_threshold < 0:
+        parser.error("--long-context-threshold must be zero or greater")
+    if args.max_context_tokens < 0:
+        parser.error("--max-context-tokens must be zero or greater")
     return args
 
 
@@ -436,6 +767,10 @@ def main() -> int:
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
+    for index, profile in enumerate(args.upstream_profile):
+        upstreams[index].profile = profile
+    for index, capacity in enumerate(args.upstream_max_model_len):
+        upstreams[index].max_model_len = capacity
 
     state = GatewayState(
         GatewayConfig(
@@ -444,6 +779,11 @@ def main() -> int:
             max_request_bytes=args.max_request_bytes,
             health_interval_seconds=args.health_interval_seconds,
             health_timeout_seconds=args.health_timeout_seconds,
+            coldstart_url=args.coldstart_url,
+            coldstart_timeout_seconds=args.coldstart_timeout_seconds,
+            long_context_threshold=args.long_context_threshold,
+            tokenize_timeout_seconds=args.tokenize_timeout_seconds,
+            max_context_tokens=args.max_context_tokens,
         )
     )
     server = GatewayHTTPServer((args.host, args.port), state)

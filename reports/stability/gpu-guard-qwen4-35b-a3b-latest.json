@@ -1,0 +1,120 @@
+{
+  "checked_at": "2026-12-05T12:11:25.357217+08:00",
+  "status": "pass",
+  "issues": [],
+  "reserved_gpu_ids": [
+    4,
+    5,
+    6,
+    7
+  ],
+  "gpus": [
+    {
+      "index": 4,
+      "uuid": "GPU-5f764e7f-76b9-f249-87dd-6bc88918a378",
+      "memory_total_mib": 32607,
+      "memory_used_mib": 11610,
+      "memory_free_mib": 20500,
+      "utilization_percent": 0,
+      "temperature_c": 42,
+      "compute_mode": "Default"
+    },
+    {
+      "index": 5,
+      "uuid": "GPU-8be53d8b-d0a1-c507-41f0-67a0333cd576",
+      "memory_total_mib": 32607,
+      "memory_used_mib": 11022,
+      "memory_free_mib": 21088,
+      "utilization_percent": 0,
+      "temperature_c": 43,
+      "compute_mode": "Default"
+    },
+    {
+      "index": 6,
+      "uuid": "GPU-b2f09b2a-b54c-86ea-647f-25f2807fe63b",
+      "memory_total_mib": 32607,
+      "memory_used_mib": 11022,
+      "memory_free_mib": 21088,
+      "utilization_percent": 0,
+      "temperature_c": 43,
+      "compute_mode": "Default"
+    },
+    {
+      "index": 7,
+      "uuid": "GPU-109655d9-78fa-d440-82f0-9e79df2a8b82",
+      "memory_total_mib": 32607,
+      "memory_used_mib": 11020,
+      "memory_free_mib": 21090,
+      "utilization_percent": 0,
+      "temperature_c": 39,
+      "compute_mode": "Default"
+    }
+  ],
+  "compute_processes": [
+    {
+      "gpu_uuid": "GPU-5f764e7f-76b9-f249-87dd-6bc88918a378",
+      "pid": 1824681,
+      "name": "/opt/sglang/bin/python",
+      "used_memory_mib": 584
+    },
+    {
+      "gpu_uuid": "GPU-5f764e7f-76b9-f249-87dd-6bc88918a378",
+      "pid": 1830818,
+      "name": "sglang::scheduler_TP0",
+      "used_memory_mib": 10876
+    },
+    {
+      "gpu_uuid": "GPU-8be53d8b-d0a1-c507-41f0-67a0333cd576",
+      "pid": 1830865,
+      "name": "sglang::scheduler_TP1",
+      "used_memory_mib": 10878
+    },
+    {
+      "gpu_uuid": "GPU-b2f09b2a-b54c-86ea-647f-25f2807fe63b",
+      "pid": 1830904,
+      "name": "sglang::scheduler_TP2",
+      "used_memory_mib": 10878
+    },
+    {
+      "gpu_uuid": "GPU-109655d9-78fa-d440-82f0-9e79df2a8b82",
+      "pid": 1830982,
+      "name": "sglang::scheduler_TP3",
+      "used_memory_mib": 10876
+    }
+  ],
+  "checks": {
+    "health": true,
+    "models": [
+      "qwen4-35b-a3b"
+    ],
+    "admission": {
+      "long_request_threshold_tokens": 131072,
+      "max_concurrent_long_requests": 2,
+      "active_long_requests": 0,
+      "waiting_long_requests": 0,
+      "sleep": {
+        "enabled": false,
+        "state": "awake",
+        "idle_sleep_seconds": 0.0,
+        "sleep_level": 1,
+        "wake_on_request": true,
+        "inflight_requests": 0,
+        "idle_for_seconds": 3.5,
+        "sleep_count": 0,
+        "wake_count": 0,
+        "sleep_failures": 0,
+        "wake_failures": 0,
+        "wake_skips": 0,
+        "min_free_mib_per_gpu": 0,
+        "last_free_mib_per_gpu": null,
+        "last_sleep_ms": null,
+        "last_wake_ms": null,
+        "last_error": null
+      }
+    },
+    "docker": {
+      "backend": "status=running, restart_policy=unless-stopped",
+      "admission_proxy": "status=running, restart_policy=unless-stopped"
+    }
+  }
+}

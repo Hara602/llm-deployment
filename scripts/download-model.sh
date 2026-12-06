@@ -20,8 +20,8 @@ esac
 
 mkdir -p "$MODEL_DIR"
 
-if ! container_docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1; then
-  echo "Image is not loaded locally: $VLLM_IMAGE" >&2
+if ! container_docker image inspect "$ENGINE_IMAGE" >/dev/null 2>&1; then
+  echo "Image is not loaded locally: $ENGINE_IMAGE" >&2
   echo "Import it first with scripts/import-image.sh." >&2
   exit 1
 fi
@@ -52,7 +52,7 @@ if [[ "$MODEL_SOURCE" == "huggingface" ]]; then
     -v "$MODEL_MOUNT:/models" \
     -v "$CACHE_MOUNT:/cache" \
     --entrypoint python3 \
-    "$VLLM_IMAGE" -c '
+    "$ENGINE_IMAGE" -c '
 import os
 from huggingface_hub import snapshot_download
 
@@ -86,13 +86,13 @@ else
     -v "$MODEL_MOUNT:/models" \
     -v "$CACHE_MOUNT:/cache" \
     --entrypoint python3 \
-    "$VLLM_IMAGE" -c '
+    "$ENGINE_IMAGE" -c '
 import importlib
 import os
 import subprocess
 import sys
 
-# The vLLM image does not ship modelscope; install it into the mounted cache
+# The engine images do not ship modelscope; install it into the mounted cache
 # once so repeated downloads reuse the same package directory.
 package_dir = "/cache/modelscope-pkg"
 if package_dir not in sys.path:

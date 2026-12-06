@@ -13,7 +13,6 @@ PROFILES_DIR = PROJECT_DIR / "profiles"
 
 REQUIRED_KEYS = {
     "INSTANCE_NAME",
-    "VLLM_IMAGE",
     "MODEL_SOURCE",
     "MODEL_ID",
     "MODEL_REVISION",
@@ -38,6 +37,15 @@ REQUIRED_KEYS = {
     "MAX_NUM_SEQS",
     "MAX_NUM_BATCHED_TOKENS",
     "GPU_MEMORY_UTILIZATION",
+}
+
+ENGINE_IMAGE_KEYS = {
+    "vllm": {"VLLM_IMAGE"},
+    "sglang": {
+        "SGLANG_IMAGE",
+        "SGLANG_IMAGE_DIGEST",
+        "SGLANG_MAX_TOTAL_TOKENS",
+    },
 }
 
 
@@ -75,13 +83,71 @@ class ProfileFilesTest(unittest.TestCase):
         self.assertTrue((PROFILES_DIR / "qwen3.8-27b.env").is_file())
         self.assertTrue((PROFILES_DIR / "qwen3.5-9b-a.env").is_file())
         self.assertTrue((PROFILES_DIR / "qwen3.5-9b-b.env").is_file())
+        self.assertTrue((PROFILES_DIR / "qwen4-35b-a3b.env").is_file())
+        for suffix in ("b", "c", "d"):
+            self.assertTrue(
+                (PROFILES_DIR / f"qwen4-35b-a3b-{suffix}.env").is_file()
+            )
 
     def test_profiles_define_required_keys(self) -> None:
         for path in sorted(PROFILES_DIR.glob("*.env")):
             with self.subTest(profile=path.stem):
-                keys = set(parse_env_file(path))
-                missing = REQUIRED_KEYS.difference(keys)
+                values = parse_env_file(path)
+                engine = values.get("ENGINE", "vllm")
+                self.assertIn(engine, ENGINE_IMAGE_KEYS)
+                required = REQUIRED_KEYS | ENGINE_IMAGE_KEYS[engine]
+                missing = required.difference(values)
                 self.assertEqual(missing, set(), f"{path.name} missing {missing}")
+
+    def test_sglang_profile_matches_the_deployment_plan(self) -> None:
+        profile = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b.env")
+        self.assertEqual(profile["ENGINE"], "sglang")
+        self.assertEqual(profile["SGLANG_IMAGE"], "lmsysorg/sglang:qwen4")
+        self.assertEqual(
+            profile["SGLANG_IMAGE_DIGEST"],
+            "sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f",
+        )
+        self.assertEqual(profile["MODEL_SOURCE"], "modelscope")
+        self.assertEqual(
+            profile["MODEL_REVISION"],
+            "bccb3d957c23761ea00833b7c3912af3de71a805",
+        )
+        self.assertEqual(profile["MODEL_ROOT"], "/data/chr/llm-models")
+        self.assertEqual(profile["CACHE_ROOT"], "/data/chr/llm-cache")
+        self.assertEqual(profile["LLM_API_PORT"], "18003")
+        # Single-card KV pool caps at 171520 tokens (measured 2026-12-05);
+        # 256K needs TP>=2. See the acceptance report.
+        self.assertEqual(profile["MAX_MODEL_LEN"], "171520")
+        self.assertEqual(profile["SGLANG_MAX_TOTAL_TOKENS"], "171520")
+        self.assertEqual(profile["MAX_CONCURRENT_LONG_REQUESTS"], "1")
+        self.assertEqual(profile["GPU_IDS"], "4")
+        self.assertEqual(profile["TP_SIZE"], "1")
+
+    def test_qwen4_replicas_share_alias_on_disjoint_gpus(self) -> None:
+        replicas = {
+            suffix: parse_env_file(PROFILES_DIR / f"qwen4-35b-a3b-{suffix}.env")
+            for suffix in ("b", "c", "d")
+        }
+        primary = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b.env")
+        expected_gpus = {"b": "5", "c": "6", "d": "7"}
+        expected_ports = {"b": "18004", "c": "18005", "d": "18006"}
+        for suffix, profile in replicas.items():
+            self.assertEqual(profile["LLM_SERVED_MODEL_NAME"], "qwen4-35b-a3b")
+            self.assertEqual(profile["MODEL_ID"], primary["MODEL_ID"])
+            self.assertEqual(profile["MODEL_REVISION"], primary["MODEL_REVISION"])
+            self.assertEqual(profile["GPU_IDS"], expected_gpus[suffix])
+            self.assertEqual(profile["TP_SIZE"], "1")
+            self.assertEqual(profile["LLM_API_PORT"], expected_ports[suffix])
+            self.assertEqual(profile["ENGINE"], "sglang")
+
+    def test_qwen4_replica_d_disables_mtp_for_full_context(self) -> None:
+        profile = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b-d.env")
+        self.assertEqual(profile["SGLANG_SPECULATIVE_ALGORITHM"], "")
+        self.assertEqual(profile["MAX_MODEL_LEN"], "262144")
+        self.assertEqual(profile["SGLANG_MAX_TOTAL_TOKENS"], "262144")
+        result = source_profile("qwen4-35b-a3b-d", "SGLANG_SPECULATIVE_ALGORITHM")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_profiles_use_distinct_instances(self) -> None:
         profiles = {
@@ -170,6 +236,32 @@ class ProfileLoadingTest(unittest.TestCase):
         result = source_profile("qwen3.5-9b-b", "INSTANCE_NAME")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "qwen35-9b-b")
+
+    def test_engine_defaults_to_vllm_for_legacy_profiles(self) -> None:
+        result = source_profile("qwen3.8-27b", "ENGINE")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "vllm")
+        result = source_profile("qwen3.8-27b", "ENGINE_IMAGE")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "vllm/vllm-openai:qwen38")
+        result = source_profile("qwen3.8-27b", "MODEL_DIR")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            result.stdout.startswith(str(PROJECT_DIR / "models")),
+            result.stdout,
+        )
+
+    def test_sglang_profile_loads_with_data_model_root(self) -> None:
+        result = source_profile("qwen4-35b-a3b", "ENGINE_IMAGE")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "lmsysorg/sglang:qwen4")
+        result = source_profile("qwen4-35b-a3b", "MODEL_DIR")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "/data/chr/llm-models/Qwen4-35B-A3B-NVFP4/"
+            "bccb3d957c23761ea00833b7c3912af3de71a805",
+        )
 
     def test_instance_name_defaults_for_legacy_env(self) -> None:
         if not (PROJECT_DIR / ".env").is_file():

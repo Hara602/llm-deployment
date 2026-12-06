@@ -314,7 +314,11 @@ def evaluate_check(
             passed = len(content.strip()) >= int(check["value"])
             detail = f"chars={len(content.strip())}"
         elif kind == "reasoning_min_chars":
-            reasoning = message.get("reasoning") or ""
+            reasoning = (
+                message.get("reasoning")
+                or message.get("reasoning_content")
+                or ""
+            )
             passed = len(reasoning.strip()) >= int(check["value"])
             detail = f"reasoning_chars={len(reasoning.strip())}"
         elif kind in {
@@ -476,7 +480,11 @@ def send_case(
         "completion_tokens": usage.get("completion_tokens"),
         "response_chars": len(content),
         "response_content": content,
-        "reasoning_chars": len(message.get("reasoning") or ""),
+        "reasoning_chars": len(
+            message.get("reasoning")
+            or message.get("reasoning_content")
+            or ""
+        ),
         "finish_reason": finish_reason,
         "tool_calls": tool_calls_of(message),
         "checks": checks,
@@ -529,7 +537,11 @@ def main() -> int:
     base_url = f"http://{env['LLM_API_HOST']}:{env['LLM_API_PORT']}"
     api_key = env["LLM_API_KEY"]
     model = env["LLM_SERVED_MODEL_NAME"]
-    image = env["VLLM_IMAGE"]
+    image = (
+        env["SGLANG_IMAGE"]
+        if env.get("ENGINE", "vllm") == "sglang"
+        else env["VLLM_IMAGE"]
+    )
     cases_document = json.loads(args.cases.read_text())
     cases = cases_document["cases"]
 

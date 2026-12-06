@@ -6,11 +6,22 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
 CRANE="$PROJECT_DIR/.tools/crane"
 CRANE_VERSION="v0.22.1"
-# Derive archive name from image name to support multiple vLLM images
-IMAGE_ARCHIVE_NAME="$(echo "$VLLM_IMAGE" | tr '/:' '-')"
+# Derive archive name from image name to support multiple engine images
+IMAGE_ARCHIVE_NAME="$(echo "$ENGINE_IMAGE" | tr '/:' '-')"
 ARCHIVE="$PROJECT_DIR/cache/${IMAGE_ARCHIVE_NAME}-linux-amd64.tar"
-IMAGE_MIRROR="${VLLM_IMAGE_MIRROR:-docker.m.daocloud.io}"
-MIRRORED_IMAGE="$IMAGE_MIRROR/$VLLM_IMAGE"
+IMAGE_MIRROR="$ENGINE_IMAGE_MIRROR"
+if [[ "$IMAGE_MIRROR" == "docker.io" ]]; then
+  MIRRORED_IMAGE="$ENGINE_IMAGE"
+else
+  MIRRORED_IMAGE="$IMAGE_MIRROR/$ENGINE_IMAGE"
+fi
+
+# Domestic mirrors must bypass the proxy; Docker Hub direct pulls need it.
+CRANE_PROXY_STRIP=(env -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY
+  -u https_proxy -u http_proxy -u all_proxy)
+if [[ "$IMAGE_MIRROR" == "docker.io" ]]; then
+  CRANE_PROXY_STRIP=(env)
+fi
 
 install_crane() {
   local release_url checksum_url archive_url expected actual
@@ -39,15 +50,14 @@ install_crane() {
   chmod 0755 "$CRANE"
 }
 
-if container_docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1; then
-  echo "Image is already loaded: $VLLM_IMAGE"
+if container_docker image inspect "$ENGINE_IMAGE" >/dev/null 2>&1; then
+  echo "Image is already loaded: $ENGINE_IMAGE"
 else
   if [[ ! -x "$CRANE" ]]; then
     install_crane
   fi
-  expected_digest="${VLLM_IMAGE_DIGEST:?VLLM_IMAGE_DIGEST is required}"
-  mirror_digest="$(env -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY \
-    -u https_proxy -u http_proxy -u all_proxy \
+  expected_digest="${ENGINE_IMAGE_DIGEST:?ENGINE_IMAGE_DIGEST is required}"
+  mirror_digest="$("${CRANE_PROXY_STRIP[@]}" \
     "$CRANE" digest --platform=linux/amd64 "$MIRRORED_IMAGE")"
   if [[ "$mirror_digest" != "$expected_digest" ]]; then
     echo "Mirror manifest does not match the official digest: $mirror_digest" >&2
@@ -56,21 +66,24 @@ else
 
   mkdir -p "$(dirname -- "$ARCHIVE")"
   if [[ ! -s "$ARCHIVE" ]]; then
-    env -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY \
-      -u https_proxy -u http_proxy -u all_proxy \
+    "${CRANE_PROXY_STRIP[@]}" \
       "$CRANE" pull --platform linux/amd64 --format legacy \
       "$MIRRORED_IMAGE" "$ARCHIVE"
   fi
 
   container_docker load -i "$ARCHIVE"
-  container_docker tag "$MIRRORED_IMAGE" "$VLLM_IMAGE"
+  container_docker tag "$MIRRORED_IMAGE" "$ENGINE_IMAGE"
 fi
 
-image_commit="$(container_docker image inspect "$VLLM_IMAGE" \
-  --format '{{index .Config.Labels "ai.vllm.build.commit"}}')"
-vllm_version="$(container_docker image inspect "$VLLM_IMAGE" \
-  --format '{{index .Config.Env}}' | tr ' ' '\n' | sed -n 's/^VLLM_BUILD_COMMIT=//p')"
+if [[ "$ENGINE" == "vllm" ]]; then
+  image_commit="$(container_docker image inspect "$ENGINE_IMAGE" \
+    --format '{{index .Config.Labels "ai.vllm.build.commit"}}')"
+  echo "vLLM source commit: ${image_commit:-unknown}"
+else
+  image_commit="$(container_docker image inspect "$ENGINE_IMAGE" \
+    --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+  echo "$ENGINE source commit: ${image_commit:-unknown}"
+fi
 
-echo "Loaded image: $VLLM_IMAGE"
-echo "vLLM source commit: ${image_commit:-unknown}"
-echo "Image platform digest: $VLLM_IMAGE_DIGEST"
+echo "Loaded image: $ENGINE_IMAGE"
+echo "Image platform digest: $ENGINE_IMAGE_DIGEST"

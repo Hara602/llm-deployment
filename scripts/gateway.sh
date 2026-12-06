@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Single-endpoint round-robin gateway for the two 9B replicas.
+# Single-endpoint round-robin gateway for model replicas (2 by default,
+# extend with GATEWAY_PROFILE_C / GATEWAY_PROFILE_D for 4-replica setups).
 set -Eeuo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,9 +11,15 @@ GATEWAY_HOST="${GATEWAY_HOST:-127.0.0.1}"
 GATEWAY_PORT="${GATEWAY_PORT:-18010}"
 PROFILE_A="${GATEWAY_PROFILE_A:-qwen3.5-9b-a}"
 PROFILE_B="${GATEWAY_PROFILE_B:-qwen3.5-9b-b}"
+PROFILE_C="${GATEWAY_PROFILE_C:-}"
+PROFILE_D="${GATEWAY_PROFILE_D:-}"
 HEALTH_INTERVAL="${GATEWAY_HEALTH_INTERVAL_SECONDS:-30}"
 UPSTREAM_TIMEOUT="${GATEWAY_UPSTREAM_TIMEOUT_SECONDS:-1200}"
 MAX_REQUEST_BYTES="${GATEWAY_MAX_REQUEST_BYTES:-16777216}"
+COLDSTART_URL="${GATEWAY_COLDSTART_URL:-}"
+COLDSTART_TIMEOUT="${GATEWAY_COLDSTART_TIMEOUT_SECONDS:-900}"
+LONG_CONTEXT_THRESHOLD="${GATEWAY_LONG_CONTEXT_THRESHOLD:-0}"
+MAX_CONTEXT_TOKENS="${GATEWAY_MAX_CONTEXT_TOKENS:-0}"
 
 container_docker() {
   if docker info >/dev/null 2>&1; then
@@ -42,13 +49,32 @@ require_profile() {
 load_settings() {
   require_profile "$PROFILE_A"
   require_profile "$PROFILE_B"
-  ADMISSION_A="$(profile_value "$PROFILE_A" ADMISSION_CONTAINER_NAME)"
-  ADMISSION_B="$(profile_value "$PROFILE_B" ADMISSION_CONTAINER_NAME)"
-  NETWORK_A="$(profile_value "$PROFILE_A" DOCKER_NETWORK_NAME)"
-  NETWORK_B="$(profile_value "$PROFILE_B" DOCKER_NETWORK_NAME)"
-  PORT_A="$(profile_value "$PROFILE_A" LLM_API_PORT)"
-  PORT_B="$(profile_value "$PROFILE_B" LLM_API_PORT)"
-  IMAGE="${GATEWAY_IMAGE:-$(profile_value "$PROFILE_A" VLLM_IMAGE)}"
+  PROFILES=("$PROFILE_A" "$PROFILE_B")
+  [[ -n "$PROFILE_C" ]] && PROFILES+=("$PROFILE_C")
+  [[ -n "$PROFILE_D" ]] && PROFILES+=("$PROFILE_D")
+  ADMISSIONS=()
+  NETWORKS=()
+  PORTS=()
+  CAPACITIES=()
+  for profile in "${PROFILES[@]}"; do
+    require_profile "$profile"
+    ADMISSIONS+=("$(profile_value "$profile" ADMISSION_CONTAINER_NAME)")
+    NETWORKS+=("$(profile_value "$profile" DOCKER_NETWORK_NAME)")
+    PORTS+=("$(profile_value "$profile" LLM_API_PORT)")
+    CAPACITIES+=("$(profile_value "$profile" MAX_MODEL_LEN)")
+  done
+  NETWORK_A="${NETWORKS[0]}"
+  if [[ -z "${GATEWAY_IMAGE:-}" ]]; then
+    local engine
+    engine="$(profile_value "$PROFILE_A" ENGINE)"
+    if [[ "$engine" == "sglang" ]]; then
+      IMAGE="$(profile_value "$PROFILE_A" SGLANG_IMAGE)"
+    else
+      IMAGE="$(profile_value "$PROFILE_A" VLLM_IMAGE)"
+    fi
+  else
+    IMAGE="$GATEWAY_IMAGE"
+  fi
 }
 
 usage() {
@@ -66,9 +92,10 @@ Endpoints:
   stats:   http://$GATEWAY_HOST:$GATEWAY_PORT/gateway/stats
   health:  http://$GATEWAY_HOST:$GATEWAY_PORT/gateway/health
 
-Replica profiles: $PROFILE_A, $PROFILE_B
+Replica profiles: $PROFILE_A, $PROFILE_B${PROFILE_C:+, $PROFILE_C}${PROFILE_D:+, $PROFILE_D}
 Overrides: GATEWAY_HOST, GATEWAY_PORT, GATEWAY_CONTAINER_NAME,
-           GATEWAY_PROFILE_A, GATEWAY_PROFILE_B, GATEWAY_IMAGE
+           GATEWAY_PROFILE_A, GATEWAY_PROFILE_B, GATEWAY_PROFILE_C,
+           GATEWAY_PROFILE_D, GATEWAY_IMAGE
 EOF
 }
 
@@ -84,10 +111,10 @@ start_gateway() {
     echo "Image is not loaded locally: $IMAGE" >&2
     exit 1
   fi
-  for network in "$NETWORK_A" "$NETWORK_B"; do
+  for network in "${NETWORKS[@]}"; do
     if ! container_docker network inspect "$network" >/dev/null 2>&1; then
       echo "Docker network is missing: $network" >&2
-      echo "Start both replicas first: scripts/profile.sh start $PROFILE_A / $PROFILE_B" >&2
+      echo "Start all replicas first: scripts/profile.sh start <profile>" >&2
       exit 1
     fi
   done
@@ -97,8 +124,39 @@ start_gateway() {
   fi
 
   echo "Starting $CONTAINER_NAME on $GATEWAY_HOST:$GATEWAY_PORT"
-  echo "  upstream A: http://$ADMISSION_A:8000 (host :$PORT_A)"
-  echo "  upstream B: http://$ADMISSION_B:8000 (host :$PORT_B)"
+  upstream_args=()
+  profile_args=()
+  for index in "${!PROFILES[@]}"; do
+    echo "  upstream ${PROFILES[$index]}: http://${ADMISSIONS[$index]}:8000 (host :${PORTS[$index]})"
+    upstream_args+=(--upstream "http://${ADMISSIONS[$index]}:8000")
+    profile_args+=(--upstream-profile "${PROFILES[$index]}")
+  done
+  coldstart_args=()
+  if [[ -n "$COLDSTART_URL" ]]; then
+    if [[ "$COLDSTART_URL" =~ ^http://(172\.[0-9]+\.[0-9]+\.1|127\.0\.0\.1|localhost): ]]; then
+      local bridge_gateway
+      bridge_gateway="$(container_docker network inspect "$NETWORK_A" \
+        --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null || true)"
+      if [[ -n "$bridge_gateway" ]]; then
+        COLDSTART_URL="http://$bridge_gateway:${COLDSTART_URL##*:}"
+        echo "  coldstart guard via bridge gateway: $COLDSTART_URL"
+      fi
+    fi
+    coldstart_args=(
+      --coldstart-url "$COLDSTART_URL"
+      --coldstart-timeout-seconds "$COLDSTART_TIMEOUT"
+    )
+  fi
+  routing_args=()
+  if [[ "$LONG_CONTEXT_THRESHOLD" != "0" ]]; then
+    routing_args=(--long-context-threshold "$LONG_CONTEXT_THRESHOLD")
+    for capacity in "${CAPACITIES[@]}"; do
+      routing_args+=(--upstream-max-model-len "${capacity:-0}")
+    done
+  fi
+  if [[ "$MAX_CONTEXT_TOKENS" != "0" ]]; then
+    routing_args+=(--max-context-tokens "$MAX_CONTEXT_TOKENS")
+  fi
 
   container_docker run -d \
     --name "$CONTAINER_NAME" \
@@ -117,7 +175,7 @@ start_gateway() {
     --log-driver json-file \
     --log-opt max-size=10m \
     --log-opt max-file=3 \
-    --label "llm.gateway=9b-replicas" \
+    --label "llm.gateway=replicas" \
     -e PYTHONDONTWRITEBYTECODE=1 \
     -v "$PROJECT_DIR/scripts/replica_gateway.py:/app/replica_gateway.py:ro" \
     --entrypoint python3 \
@@ -125,20 +183,24 @@ start_gateway() {
     /app/replica_gateway.py \
     --host 0.0.0.0 \
     --port 8000 \
-    --upstream "http://$ADMISSION_A:8000" \
-    --upstream "http://$ADMISSION_B:8000" \
+    "${upstream_args[@]}" \
+    "${profile_args[@]}" \
+    "${coldstart_args[@]}" \
+    "${routing_args[@]}" \
     --upstream-timeout-seconds "$UPSTREAM_TIMEOUT" \
     --health-interval-seconds "$HEALTH_INTERVAL" \
     --max-request-bytes "$MAX_REQUEST_BYTES"
 
-  if ! container_docker network connect "$NETWORK_B" "$CONTAINER_NAME"; then
-    container_docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-    echo "Failed to attach $CONTAINER_NAME to $NETWORK_B; removed the gateway." >&2
-    exit 1
-  fi
+  for network in "${NETWORKS[@]:1}"; do
+    if ! container_docker network connect "$network" "$CONTAINER_NAME"; then
+      container_docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+      echo "Failed to attach $CONTAINER_NAME to $network; removed the gateway." >&2
+      exit 1
+    fi
+  done
 
   echo "Gateway started."
-  echo "Public 9B API: http://$GATEWAY_HOST:$GATEWAY_PORT/v1"
+  echo "Public API: http://$GATEWAY_HOST:$GATEWAY_PORT/v1"
   echo "Follow startup with:"
   echo "  docker logs --tail 100 -f $CONTAINER_NAME"
 }

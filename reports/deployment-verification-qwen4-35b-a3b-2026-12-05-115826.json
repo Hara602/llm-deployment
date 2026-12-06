@@ -1,0 +1,97 @@
+{
+  "health": "",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b",
+        "object": "model",
+        "created": 1796443106,
+        "owned_by": "sglang",
+        "root": "qwen4-35b-a3b",
+        "parent": null,
+        "max_model_len": 262144
+      }
+    ]
+  },
+  "chat": {
+    "id": "d0fa65a139bf446c8c031e3fa65a10dc",
+    "object": "chat.completion",
+    "created": 1796443108,
+    "model": "qwen4-35b-a3b",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "你好。",
+          "reasoning_content": null
+        },
+        "logprobs": null,
+        "finish_reason": "stop",
+        "matched_stop": 248046
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 29,
+      "total_tokens": 32,
+      "completion_tokens": 3,
+      "prompt_tokens_details": null,
+      "reasoning_tokens": 0,
+      "completion_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    },
+    "metadata": {
+      "weight_version": "default",
+      "weight_versions": [
+        {
+          "version": "default",
+          "start": 0,
+          "end": 3
+        }
+      ]
+    }
+  },
+  "admission": {
+    "service": "admission-proxy",
+    "long_request_threshold_tokens": 131072,
+    "max_concurrent_long_requests": 2,
+    "long_request_queue_capacity": 4,
+    "request_body_limit_bytes": 16777216,
+    "upstream": {
+      "scheme": "http",
+      "host": "llm-qwen4-35b-a3b-api",
+      "port": 8000
+    },
+    "active_long_requests": 0,
+    "waiting_long_requests": 0,
+    "active_short_requests": 0,
+    "total_long_requests": 0,
+    "total_short_requests": 0,
+    "queue_full_rejections": 0,
+    "queue_timeouts": 0,
+    "queue_timeout_seconds": 900.0,
+    "sleep": {
+      "enabled": true,
+      "state": "awake",
+      "idle_sleep_seconds": 300.0,
+      "sleep_level": 1,
+      "wake_on_request": true,
+      "inflight_requests": 0,
+      "idle_for_seconds": 879.4,
+      "sleep_count": 0,
+      "wake_count": 0,
+      "sleep_failures": 2,
+      "wake_failures": 0,
+      "wake_skips": 0,
+      "min_free_mib_per_gpu": 29000,
+      "last_free_mib_per_gpu": null,
+      "last_sleep_ms": null,
+      "last_wake_ms": null,
+      "last_error": "sleep failed: /release_memory_occupation request failed: [Errno 111] Connection refused"
+    }
+  },
+  "stream_event_count": 13,
+  "unauthorized_status": 401
+}

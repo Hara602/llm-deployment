@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -32,6 +33,13 @@ class FakeUpstreamServer(ThreadingHTTPServer):
         self.wake_calls = 0
         self.wake_fails = False
         self.sleep_delay = 0.0
+        self.engine = "vllm"
+        self.admin_api_key: str | None = None
+        self.tokenize_max_model_len = 262144
+        self.release_bodies: list = []
+        self.resume_bodies: list = []
+        self.control_auth_headers: list[str | None] = []
+        self.release_fails = False
         self.lock = threading.Lock()
 
 
@@ -78,13 +86,61 @@ class FakeUpstreamHandler(BaseHTTPRequestHandler):
             self._json(200, {})
             return
 
+        if path in {"/release_memory_occupation", "/resume_memory_occupation"}:
+            auth = self.headers.get("Authorization")
+            document = json.loads(raw_body) if raw_body else None
+            with server.lock:
+                server.control_auth_headers.append(auth)
+                if path == "/release_memory_occupation":
+                    server.release_bodies.append(document)
+                else:
+                    server.resume_bodies.append(document)
+            if server.admin_api_key and auth != f"Bearer {server.admin_api_key}":
+                self._json(401, {"error": {"message": "admin key required"}})
+                return
+            if path == "/release_memory_occupation":
+                if server.sleep_delay:
+                    time.sleep(server.sleep_delay)
+                with server.lock:
+                    if server.release_fails:
+                        self._json(400, {
+                            "error": {
+                                "message": "still running or queued requests",
+                            },
+                        })
+                        return
+                    if server.active_generations > 0:
+                        self._json(400, {
+                            "error": {
+                                "message": "still running or queued requests",
+                            },
+                        })
+                        return
+                    server.sleeping = True
+            else:
+                with server.lock:
+                    server.wake_calls += 1
+                    if server.wake_fails:
+                        self._json(500, {
+                            "error": {"message": "CUDA Error: out of memory"},
+                        })
+                        return
+                    server.sleeping = False
+            self._json(200, {})
+            return
+
         body = json.loads(raw_body)
         if self.path == "/tokenize":
             text = json.dumps(body.get("messages", body.get("prompt", "")), ensure_ascii=False)
-            count = 90 if "long" in text else 5
+            if "huge" in text:
+                count = 300000
+            elif "long" in text:
+                count = 90
+            else:
+                count = 5
             self._json(200, {
                 "count": count,
-                "max_model_len": 262144,
+                "max_model_len": server.tokenize_max_model_len,
                 "tokens": list(range(count)),
             })
             return
@@ -572,6 +628,214 @@ class SleepModeProxyTest(unittest.TestCase):
         self.assertEqual(
             self._stats(base_url)["sleep"]["wake_failures"], 1
         )
+
+
+class SGLangSleepModeProxyTest(unittest.TestCase):
+    ADMIN_KEY = "test-admin-key"
+
+    def make_harness(
+        self,
+        *,
+        idle_sleep_seconds: float,
+        wake_on_request: bool = True,
+        initially_sleeping: bool = False,
+        min_free_mib_per_gpu: int = 0,
+        gpu_free_mib_provider=None,
+        admin_api_key: str | None = ADMIN_KEY,
+        max_model_len: int | None = None,
+        tokenize_max_model_len: int = 1048576,
+    ):
+        upstream = FakeUpstreamServer()
+        upstream.engine = "sglang"
+        upstream.admin_api_key = admin_api_key
+        upstream.tokenize_max_model_len = tokenize_max_model_len
+        upstream.sleeping = initially_sleeping
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        config = admission_proxy.ProxyConfig(
+            listen_host="127.0.0.1",
+            listen_port=0,
+            upstream=admission_proxy.Upstream.parse(
+                f"http://127.0.0.1:{upstream.server_address[1]}"
+            ),
+            long_threshold=50,
+            max_long_requests=1,
+            queue_capacity=0,
+            queue_timeout_seconds=1,
+            max_request_bytes=1024 * 1024,
+            upstream_timeout_seconds=10,
+            tokenizer_timeout_seconds=5,
+            sleep_enabled=True,
+            idle_sleep_seconds=idle_sleep_seconds,
+            sleep_level=1,
+            sleep_check_interval_seconds=0.05,
+            sleep_transition_timeout_seconds=5,
+            wake_on_request=wake_on_request,
+            min_free_mib_per_gpu=min_free_mib_per_gpu,
+            gpu_free_mib_provider=gpu_free_mib_provider,
+            engine="sglang",
+            admin_api_key=admin_api_key,
+            max_model_len=max_model_len,
+        )
+        proxy = admission_proxy.AdmissionHTTPServer(("127.0.0.1", 0), config)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        base_url = f"http://127.0.0.1:{proxy.server_address[1]}"
+
+        def close() -> None:
+            proxy.shutdown()
+            proxy.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+        self.addCleanup(close)
+        return upstream, base_url
+
+    def _chat(self, base_url: str, keyword: str, max_tokens: int):
+        body = {
+            "model": "local-llm",
+            "messages": [{"role": "user", "content": keyword}],
+            "max_tokens": max_tokens,
+        }
+        request = urllib.request.Request(
+            base_url + "/v1/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        return urllib.request.urlopen(request, timeout=10)
+
+    def _post(self, url: str) -> dict:
+        request = urllib.request.Request(url, data=b"", method="POST")
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)
+
+    def _stats(self, base_url: str) -> dict:
+        with urllib.request.urlopen(
+            base_url + "/admission/stats", timeout=5
+        ) as response:
+            return json.load(response)
+
+    def test_sleep_and_wake_use_memory_occupation_endpoints(self) -> None:
+        upstream, base_url = self.make_harness(idle_sleep_seconds=0)
+        expected_body = {"tags": ["kv_cache", "weights"]}
+        self.assertTrue(upstream.resume_bodies)
+        self.assertEqual(upstream.resume_bodies[0], expected_body)
+
+        self._post(base_url + "/admission/sleep")
+        self.assertTrue(upstream.sleeping)
+        self.assertEqual(upstream.release_bodies[-1], expected_body)
+        self.assertEqual(upstream.sleep_calls, [])
+
+        with self._chat(base_url, "short", 5) as response:
+            self.assertEqual(response.status, 200)
+        self.assertFalse(upstream.sleeping)
+        self.assertGreaterEqual(upstream.wake_calls, 1)
+        self.assertTrue(all(
+            header == f"Bearer {self.ADMIN_KEY}"
+            for header in upstream.control_auth_headers
+        ))
+
+    def test_startup_resume_wakes_an_already_sleeping_backend(self) -> None:
+        upstream, base_url = self.make_harness(
+            idle_sleep_seconds=0,
+            initially_sleeping=True,
+        )
+        self.assertFalse(upstream.sleeping)
+        self.assertEqual(self._stats(base_url)["sleep"]["state"], "awake")
+        with self._chat(base_url, "short", 5) as response:
+            self.assertEqual(response.status, 200)
+
+    def test_busy_release_keeps_the_engine_awake(self) -> None:
+        upstream, base_url = self.make_harness(idle_sleep_seconds=0)
+        upstream.release_fails = True
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self._post(base_url + "/admission/sleep")
+        self.assertEqual(raised.exception.code, 503)
+        self.assertEqual(
+            json.loads(raised.exception.read())["error"]["code"],
+            "engine_sleep_failed",
+        )
+        snapshot = self._stats(base_url)["sleep"]
+        self.assertEqual(snapshot["state"], "awake")
+        self.assertEqual(snapshot["sleep_failures"], 1)
+        upstream.release_fails = False
+        with self._chat(base_url, "short", 5) as response:
+            self.assertEqual(response.status, 200)
+
+    def test_wrong_admin_key_is_reported_as_sleep_failure(self) -> None:
+        upstream, base_url = self.make_harness(
+            idle_sleep_seconds=0,
+            admin_api_key="wrong-key",
+        )
+        upstream.admin_api_key = self.ADMIN_KEY
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self._post(base_url + "/admission/sleep")
+        self.assertEqual(raised.exception.code, 503)
+        snapshot = self._stats(base_url)["sleep"]
+        self.assertEqual(snapshot["state"], "awake")
+        self.assertIn("401", snapshot["last_error"])
+
+    def test_tokenize_limit_is_clamped_to_max_model_len(self) -> None:
+        _, base_url = self.make_harness(
+            idle_sleep_seconds=0,
+            max_model_len=262144,
+        )
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            self._chat(base_url, "huge", 16)
+        self.assertEqual(raised.exception.code, 400)
+        self.assertEqual(
+            json.loads(raised.exception.read())["error"]["code"],
+            "context_length_exceeded",
+        )
+        with self._chat(base_url, "short", 16) as response:
+            self.assertEqual(response.status, 200)
+
+    def test_sglang_control_and_native_endpoints_are_blocked(self) -> None:
+        _, base_url = self.make_harness(idle_sleep_seconds=0)
+        for path in (
+            "/generate",
+            "/flush_cache",
+            "/release_memory_occupation",
+            "/resume_memory_occupation",
+            "/update_weights_from_disk",
+            "/pause_generation",
+        ):
+            request = urllib.request.Request(
+                base_url + path,
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertIn(raised.exception.code, {404, 501})
+
+    def test_parse_args_requires_admin_key_for_sglang_sleep(self) -> None:
+        env_backup = {
+            key: os.environ.get(key)
+            for key in ("ENGINE", "SLEEP_MODE_ENABLED", "SGLANG_ADMIN_API_KEY")
+        }
+        argv_backup = sys.argv
+        try:
+            os.environ["ENGINE"] = "sglang"
+            os.environ["SLEEP_MODE_ENABLED"] = "true"
+            os.environ.pop("SGLANG_ADMIN_API_KEY", None)
+            admission_proxy.FILE_ENV.pop("SGLANG_ADMIN_API_KEY", None)
+            sys.argv = ["admission_proxy.py"]
+            with self.assertRaises(SystemExit) as raised:
+                admission_proxy.parse_args()
+            self.assertEqual(raised.exception.code, 2)
+            os.environ["SGLANG_ADMIN_API_KEY"] = self.ADMIN_KEY
+            args = admission_proxy.parse_args()
+            self.assertEqual(args.engine, "sglang")
+            self.assertEqual(args.admin_api_key, self.ADMIN_KEY)
+        finally:
+            sys.argv = argv_backup
+            for key, value in env_backup.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 if __name__ == "__main__":

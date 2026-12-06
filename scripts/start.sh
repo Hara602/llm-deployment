@@ -73,6 +73,71 @@ if [[ "$mode" == "full" ]]; then
     exit 2
   fi
 
+  backend_env=()
+  backend_command=()
+  if [[ "$ENGINE" == "sglang" ]]; then
+    backend_env+=(
+      -e "SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=false"
+      -e "SGLANG_CACHE_DIR=/cache/sglang"
+    )
+    if [[ "${SLEEP_MODE_ENABLED:-false}" == "true" ]]; then
+      if [[ -z "${SGLANG_ADMIN_API_KEY:-}" ]]; then
+        echo "SGLANG_ADMIN_API_KEY is required in .secrets.env when sleep mode is enabled." >&2
+        exit 2
+      fi
+      backend_env+=(-e "SGLANG_ADMIN_API_KEY=$SGLANG_ADMIN_API_KEY")
+      echo "Sleep mode enabled: idle GPUs are released through the admission proxy."
+    fi
+
+    backend_command=(
+      sglang serve
+      --model-path "/models/$MODEL_SNAPSHOT_NAME/$MODEL_REVISION"
+      --served-model-name "$LLM_SERVED_MODEL_NAME"
+      --api-key "$LLM_API_KEY"
+      --trust-remote-code
+      --tp "$TP_SIZE"
+      --host 0.0.0.0
+      --port 8000
+      --context-length "$MAX_MODEL_LEN"
+      --max-total-tokens "$SGLANG_MAX_TOTAL_TOKENS"
+      --max-running-requests "$MAX_NUM_SEQS"
+      --chunked-prefill-size "$MAX_NUM_BATCHED_TOKENS"
+      --mem-fraction-static "$GPU_MEMORY_UTILIZATION"
+      --qsa-indexer-dtype "$SGLANG_QSA_INDEXER_DTYPE"
+      --linear-attn-prefill-backend "$SGLANG_LINEAR_ATTN_PREFILL_BACKEND"
+      --linear-attn-decode-backend "$SGLANG_LINEAR_ATTN_DECODE_BACKEND"
+      --mamba-ssm-dtype "$SGLANG_MAMBA_SSM_DTYPE"
+      --cuda-graph-max-bs-decode "$SGLANG_CUDA_GRAPH_MAX_BS_DECODE"
+      --cuda-graph-backend-prefill "$SGLANG_CUDA_GRAPH_BACKEND_PREFILL"
+    )
+    if [[ "${SGLANG_PLE_OFFLOAD_EMBEDDING:-true}" == "true" ]]; then
+      backend_command+=(--ple-offload-embedding)
+    fi
+    if [[ "${SGLANG_DISABLE_RADIX_CACHE:-true}" == "true" ]]; then
+      backend_command+=(--disable-radix-cache)
+    fi
+    if [[ -n "${SGLANG_SPECULATIVE_ALGORITHM:-}" ]]; then
+      backend_command+=(
+        --speculative-algorithm "$SGLANG_SPECULATIVE_ALGORITHM"
+        --speculative-num-steps "$SGLANG_SPECULATIVE_NUM_STEPS"
+        --speculative-eagle-topk "$SGLANG_SPECULATIVE_EAGLE_TOPK"
+        --speculative-num-draft-tokens "$SGLANG_SPECULATIVE_NUM_DRAFT_TOKENS"
+      )
+    fi
+    if [[ "${SLEEP_MODE_ENABLED:-false}" == "true" ]]; then
+      backend_command+=(--enable-memory-saver --enable-weights-cpu-backup)
+    fi
+    if [[ -n "${REASONING_PARSER:-}" ]]; then
+      backend_command+=(--reasoning-parser "$REASONING_PARSER")
+    fi
+    if [[ -n "${TOOL_CALL_PARSER:-}" ]]; then
+      backend_command+=(--tool-call-parser "$TOOL_CALL_PARSER")
+    fi
+    if [[ -n "${SGLANG_EXTRA_ARGS:-}" ]]; then
+      read -r -a sglang_extra_args <<<"$SGLANG_EXTRA_ARGS"
+      backend_command+=("${sglang_extra_args[@]}")
+    fi
+  else
   sleep_args=()
   if [[ "${SLEEP_MODE_ENABLED:-false}" == "true" ]]; then
     extra_args+=(--enable-sleep-mode)
@@ -100,6 +165,25 @@ if [[ "$mode" == "full" ]]; then
   if [[ -n "${VLLM_EXTRA_ARGS:-}" ]]; then
     read -r -a vllm_extra_args <<<"$VLLM_EXTRA_ARGS"
     extra_args+=("${vllm_extra_args[@]}")
+  fi
+  backend_env=("${sleep_args[@]}" -e "VLLM_API_KEY=$LLM_API_KEY")
+  backend_command=(
+    "/models/$MODEL_SNAPSHOT_NAME/$MODEL_REVISION"
+    --served-model-name "$LLM_SERVED_MODEL_NAME"
+    --host 0.0.0.0
+    --port 8000
+    --tensor-parallel-size "$TP_SIZE"
+    --pipeline-parallel-size 1
+    --dtype "$DTYPE"
+    --kv-cache-dtype "$KV_CACHE_DTYPE"
+    --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION"
+    --max-model-len "$MAX_MODEL_LEN"
+    --max-num-seqs "$MAX_NUM_SEQS"
+    --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS"
+    --enable-chunked-prefill
+    --enable-prefix-caching
+    "${extra_args[@]}"
+  )
   fi
 
   echo "Starting $LLM_CONTAINER_NAME on GPU $GPU_IDS with TP=$TP_SIZE"
@@ -131,26 +215,11 @@ if [[ "$mode" == "full" ]]; then
     -e TRITON_CACHE_DIR=/cache/triton \
     -e TORCHINDUCTOR_CACHE_DIR=/cache/torchinductor \
     -e NCCL_ASYNC_ERROR_HANDLING=1 \
-    "${sleep_args[@]}" \
-    -e "VLLM_API_KEY=$LLM_API_KEY" \
+    "${backend_env[@]}" \
     -v "$MODEL_MOUNT:/models:ro" \
     -v "$CACHE_MOUNT:/cache" \
-    "$VLLM_IMAGE" \
-    "/models/$MODEL_SNAPSHOT_NAME/$MODEL_REVISION" \
-    --served-model-name "$LLM_SERVED_MODEL_NAME" \
-    --host 0.0.0.0 \
-    --port 8000 \
-    --tensor-parallel-size "$TP_SIZE" \
-    --pipeline-parallel-size 1 \
-    --dtype "$DTYPE" \
-    --kv-cache-dtype "$KV_CACHE_DTYPE" \
-    --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION" \
-    --max-model-len "$MAX_MODEL_LEN" \
-    --max-num-seqs "$MAX_NUM_SEQS" \
-    --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS" \
-    --enable-chunked-prefill \
-    --enable-prefix-caching \
-    "${extra_args[@]}"
+    "$ENGINE_IMAGE" \
+    "${backend_command[@]}"
 fi
 
 # The proxy runs nvidia-smi only for the wake-up memory pre-flight. Grant it
@@ -164,6 +233,14 @@ if [[ "${SLEEP_MODE_ENABLED:-false}" == "true" \
     --env "NVIDIA_VISIBLE_DEVICES=$GPU_IDS"
     --env NVIDIA_DRIVER_CAPABILITIES=utility
   )
+fi
+
+PROXY_ENGINE_ARGS=(
+  -e "ENGINE=$ENGINE"
+  -e "MAX_MODEL_LEN=$MAX_MODEL_LEN"
+)
+if [[ "$ENGINE" == "sglang" && "${SLEEP_MODE_ENABLED:-false}" == "true" ]]; then
+  PROXY_ENGINE_ARGS+=(-e "SGLANG_ADMIN_API_KEY=$SGLANG_ADMIN_API_KEY")
 fi
 
 container_docker run -d \
@@ -205,9 +282,10 @@ container_docker run -d \
   -e "SLEEP_TRANSITION_TIMEOUT_SECONDS=$SLEEP_TRANSITION_TIMEOUT_SECONDS" \
   -e "WAKE_ON_REQUEST=$WAKE_ON_REQUEST" \
   -e "MIN_FREE_MIB_PER_GPU=$MIN_FREE_MIB_PER_GPU" \
+  "${PROXY_ENGINE_ARGS[@]}" \
   -v "$PROJECT_DIR/scripts/admission_proxy.py:/app/admission_proxy.py:ro" \
   --entrypoint python3 \
-  "$VLLM_IMAGE" \
+  "$ENGINE_IMAGE" \
   /app/admission_proxy.py
 
 echo "Services created:"

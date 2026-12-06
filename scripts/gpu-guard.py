@@ -253,9 +253,18 @@ def main() -> int:
         process for process in processes
         if process.gpu_uuid in selected_uuids
     ]
+    if env.get("ENGINE", "vllm") == "sglang":
+        expected_prefixes = (
+            "sglang::scheduler",
+            "sglang::tokenizer",
+            "sglang::detokenizer",
+            "/opt/sglang/bin/python",
+        )
+    else:
+        expected_prefixes = ("VLLM::Worker",)
     foreign_processes = [
         process for process in selected_processes
-        if "VLLM::Worker" not in process.name
+        if not any(marker in process.name for marker in expected_prefixes)
     ]
     if foreign_processes:
         issues.append(
