@@ -323,6 +323,18 @@ class Guard:
                     if time.monotonic() >= not_before:
                         replica.state = STATE_STOPPED
                         replica.last_error = None
+                elif replica.state == STATE_STOPPED:
+                    result = docker_command(
+                        "inspect", "--format", "{{.State.Running}}", replica.container
+                    )
+                    if result.returncode == 0 and result.stdout.strip() == "true":
+                        replica.state = STATE_RUNNING
+                        replica.ready_event.set()
+                        replica.last_activity = time.monotonic()
+                        print(
+                            f"coldstart {replica.profile}: external start detected, adopted",
+                            flush=True,
+                        )
                 return
             idle = time.monotonic() - replica.last_activity
             if self.idle_seconds <= 0 or idle < self.idle_seconds:
