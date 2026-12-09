@@ -20,6 +20,10 @@ if [[ "$mode" == "full" ]]; then
     exit 1
   fi
 
+  if [[ -n "$MODEL_RAM_DIR" ]]; then
+    bash "$PROJECT_DIR/scripts/model-ram.sh" sync
+  fi
+
   if [[ ! -s "$MODEL_DIR/config.json" ]]; then
     echo "Model is incomplete or missing: $MODEL_DIR" >&2
     exit 1

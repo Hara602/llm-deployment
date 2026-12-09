@@ -165,6 +165,26 @@ MODEL_DIR="$MODEL_ROOT/$MODEL_SNAPSHOT_NAME/$MODEL_REVISION"
 MODEL_MOUNT="$MODEL_ROOT"
 CACHE_MOUNT="$CACHE_ROOT"
 
+# Optional RAM working copy of the weights: MODEL_RAM_DIR is a tmpfs
+# directory holding a copy of the authoritative on-disk snapshot, so cold
+# starts read weights from memory instead of the HDD. The disk copy stays
+# authoritative for downloads; scripts/model-ram.sh manages the RAM copy.
+: "${MODEL_RAM_DIR:=}"
+if [[ -n "$MODEL_RAM_DIR" ]]; then
+  if [[ "$MODEL_RAM_DIR" != /* ]]; then
+    echo "MODEL_RAM_DIR must be an absolute path: $MODEL_RAM_DIR" >&2
+    exit 2
+  fi
+  MODEL_RAM_SNAPSHOT_DIR="$MODEL_RAM_DIR/$MODEL_SNAPSHOT_NAME/$MODEL_REVISION"
+  if [[ -s "$MODEL_RAM_SNAPSHOT_DIR/download-complete.json" ]]; then
+    MODEL_DIR="$MODEL_RAM_SNAPSHOT_DIR"
+    MODEL_MOUNT="$MODEL_RAM_DIR"
+  else
+    echo "MODEL_RAM_DIR is set but the RAM copy is missing ($MODEL_RAM_SNAPSHOT_DIR);" >&2
+    echo "using disk weights at $MODEL_DIR. Populate with: bash scripts/model-ram.sh sync" >&2
+  fi
+fi
+
 container_docker() {
   if docker info >/dev/null 2>&1; then
     docker "$@"

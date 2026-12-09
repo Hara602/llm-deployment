@@ -25,6 +25,7 @@
               └─> llm-qwen4-35b-a3b-d-admission ──> llm-qwen4-35b-a3b-d-api (GPU 7, 无 MTP, 262,144)
 
 宿主进程 coldstart_guard.py (:18020)：空闲 30 分钟停容器，请求到达时冷启动
+权重内存副本 /dev/shm/llm-models（tmpfs）：冷启动从内存读权重，HDD 保留权威副本
 ```
 
 每个副本由两个容器组成：**SGLang 引擎**（只在专属 Docker 网络内监听，不发布宿主端口）+ **准入代理**（`admission_proxy.py`，发布 `127.0.0.1:<port>`，负责 API key 校验、长请求限流、内部端点拦截）。网关 join 四个副本的网络，按容器名直连各准入代理。所有服务只绑定 `127.0.0.1`。
@@ -45,6 +46,7 @@
 | 模型 | `RadixArk/Qwen4-35B-A3B-NVFP4`（ModelScope 下载） |
 | 模型 revision | `bccb3d957c23761ea00833b7c3912af3de71a805` |
 | 权重目录 | `/data/chr/llm-models/Qwen4-35B-A3B-NVFP4/bccb3d957c23761ea00833b7c3912af3de71a805`（约 44 GiB，四副本共享） |
+| 权重内存副本 | `/dev/shm/llm-models`（tmpfs，`MODEL_RAM_DIR`；四副本共享同一份，见[模型内存副本](#模型内存副本tmpfs)） |
 | 引擎镜像 | `lmsysorg/sglang:qwen4` |
 | linux/amd64 镜像摘要 | `sha256:1a2931d9cb1e2815cc08b05b9c92a83a0e319ccf9519514dc31ccb2affc8165f` |
 | JIT/编译缓存 | `/data/chr/llm-cache`（可达数 GiB，避开根分区） |
@@ -147,6 +149,25 @@ curl -s -X POST -d '{"profile":"qwen4-35b-a3b-d"}' http://127.0.0.1:18020/coldst
 
 可调环境变量：`COLDSTART_PROFILES`、`COLDSTART_IDLE_SECONDS`、`COLDSTART_CHECK_INTERVAL_SECONDS`、`COLDSTART_READY_TIMEOUT_SECONDS`、`COLDSTART_HOST`、`COLDSTART_PORT`。
 
+## 模型内存副本（tmpfs）
+
+权重权威副本在 HDD（`/data`），每次冷启动从盘上重读约 44 GiB 很慢。为此在**宿主机 tmpfs 上隔离一片内存**长期保存权重工作副本，四副本冷启动直接从内存加载：
+
+- Profile 设 `MODEL_RAM_DIR=/dev/shm/llm-models`（tmpfs 目录，默认上限为物理内存一半，本机 252 GiB）。目录结构与 `MODEL_ROOT` 相同：`<MODEL_ID 最后一段>/<MODEL_REVISION>`。
+- `scripts/model-ram.sh sync` 把磁盘快照复制进内存区：先复制到 staging 目录、逐文件校验大小后再原子改名生效，**半成品永远不会被引擎挂载**；带文件锁，多副本并发冷启动只拷一次；幂等，已就位时秒回。
+- `start.sh`（含冷启动守护拉起）在启动引擎前自动 `sync`；`common.sh` 检测到内存副本就位（存在 `download-complete.json`）就把只读挂载切到内存副本，否则告警并回退磁盘路径。下载仍写磁盘权威副本，`download-model.sh` 完成后自动刷新内存副本。
+- **重启后 tmpfs 清空**：第一次冷启动会自动从 HDD 重新填充（一次性慢），之后恢复内存速度。也可开机后手动 `sync` 预热。
+- tmpfs 页不会被普通内存压力当作缓存回收，但**可能被换出到 swap**；本机是共享主机且 swap 使用较高，`status` 的 `resident_ratio` 低于 1 时说明部分页已不在内存。
+- 删除内存副本不影响磁盘权威副本；引擎容器运行期间 `drop` 会被拒绝。
+
+```bash
+LLM_PROFILE=qwen4-35b-a3b-a bash scripts/model-ram.sh sync     # 填充/刷新（幂等，四副本共享一份）
+LLM_PROFILE=qwen4-35b-a3b-a bash scripts/model-ram.sh status   # JSON：是否就位、与磁盘一致性、内存驻留率
+LLM_PROFILE=qwen4-35b-a3b-a bash scripts/model-ram.sh drop     # 释放内存副本（需先停实例）
+```
+
+内存预算：Qwen4 权重约 43.7 GiB；`/dev/shm` 还有其他用户占用（当前约 28 GiB），填充前脚本会检查 tmpfs 剩余空间（需求 + 5% 余量）。
+
 ## 长请求准入代理
 
 每个副本前置的 `admission_proxy.py` 独立限流（与网关路由是两层不同的限制）：
@@ -172,6 +193,7 @@ Profile 名仅允许小写字母、数字、点、下划线、连字符，文件
 
 - 引擎选择：`ENGINE=vllm|sglang`；对应 `VLLM_IMAGE*` 或 `SGLANG_IMAGE*`（tag + digest + mirror）。
 - 模型：`MODEL_SOURCE=huggingface|modelscope`、`MODEL_ID`、`MODEL_REVISION`（锁定 commit）；`MODEL_ROOT`/`CACHE_ROOT` 可指到大分区。
+- 内存副本：`MODEL_RAM_DIR` 指向 tmpfs 目录（可选；见[模型内存副本](#模型内存副本tmpfs)），磁盘 `MODEL_ROOT` 仍是权威下载源。
 - 资源：`GPU_IDS`（数量必须等于 `TP_SIZE`）、`MAX_MODEL_LEN`、`MAX_NUM_SEQS`、`GPU_MEMORY_UTILIZATION`。
 - 实例隔离：`INSTANCE_NAME`、`LLM_API_PORT`、`LLM_CONTAINER_NAME`、`ADMISSION_CONTAINER_NAME`、`DOCKER_NETWORK_NAME` 不得与其他实例冲突。
 - 准入与休眠：`LONG_REQUEST_*`、`SLEEP_MODE_ENABLED`、`IDLE_SLEEP_SECONDS` 等。
@@ -314,6 +336,7 @@ llm-deployment/
 │   ├── common.sh                # 配置加载、引擎分支、docker 权限回退
 │   ├── init-env.sh / setup-nvidia-docker.sh / import-image.sh
 │   ├── download-model.sh / check-gpu-container.sh
+│   ├── model-ram.sh / model_ram.py  # 权重内存副本（tmpfs）填充/状态/清理
 │   ├── profile.sh               # 多实例管理入口
 │   ├── start.sh / stop.sh / wait-ready.sh / verify.sh
 │   ├── admission_proxy.py       # 每副本准入代理（双引擎）
@@ -327,6 +350,7 @@ llm-deployment/
 │   └── test-auto-wake.py        # sleep 实例端到端唤醒测试
 ├── tests/
 │   ├── test_admission_proxy.py / test_replica_gateway.py / test_profiles.py
+│   ├── test_model_ram.py        # 内存副本复制/挂载选择单测
 │   └── quality/                 # core.json（40 项）、context-256k.json、说明
 ├── runs/                        # 每次部署测试的归档（gitignore，见 AGENT.md）
 ├── reports/                     # 验收、基准、巡检输出
@@ -338,9 +362,14 @@ llm-deployment/
 └── Qwen4-35B-A3B-NVFP4/
     └── bccb3d957c23761ea00833b7c3912af3de71a805/   # 锁定 revision 的权重，约 44 GiB
 /data/chr/llm-cache/             # 当前 JIT/编译/下载缓存（CACHE_ROOT）
+
+# 内存中的权重工作副本（tmpfs，重启即清空，由 scripts/model-ram.sh 管理）：
+/dev/shm/llm-models/             # MODEL_RAM_DIR
+└── Qwen4-35B-A3B-NVFP4/
+    └── bccb3d957c23761ea00833b7c3912af3de71a805/
 ```
 
-模型文件位置由 Profile 的 `MODEL_ROOT` 决定（默认项目内 `models/`）：当前四个 Qwen4 Profile 均指向 `/data/chr/llm-models`，目录约定为 `$MODEL_ROOT/<MODEL_ID 最后一段>/<MODEL_REVISION>`；容器内只读挂载为 `/models`。历史 vLLM 模型仍在项目内 `models/`。
+模型文件位置由 Profile 的 `MODEL_ROOT` 决定（默认项目内 `models/`）：当前四个 Qwen4 Profile 均指向 `/data/chr/llm-models`，目录约定为 `$MODEL_ROOT/<MODEL_ID 最后一段>/<MODEL_REVISION>`；容器内只读挂载为 `/models`。设置了 `MODEL_RAM_DIR` 且内存副本就位时，挂载自动切换到内存副本（见[模型内存副本](#模型内存副本tmpfs)）。历史 vLLM 模型仍在项目内 `models/`。
 
 ## 历史部署（vLLM）
 
@@ -355,7 +384,7 @@ llm-deployment/
 ## 当前限制与已知问题
 
 - **SGLang sleep 崩溃**：Qwen4+MTP 构建的 `release_memory_occupation` 触发 CUDA illegal memory access（2026-12-05 验证），四副本 sleep 均禁用，空闲释放依赖冷启动守护；上游修复后再评估恢复。
-- **冷启动延迟**：空闲停止后的第一条请求要等完整冷启动（权重加载 + CUDA graph），客户端需设置足够超时（网关侧默认等待 900 秒）。
+- **冷启动延迟**：空闲停止后的第一条请求要等完整冷启动（权重加载 + CUDA graph），客户端需设置足够超时（网关侧默认等待 900 秒）。权重读取已通过 tmpfs 内存副本提速（见[模型内存副本](#模型内存副本tmpfs)），但 CUDA graph 重建等引擎初始化耗时不变；重启后首次冷启动仍需从 HDD 回填内存副本。
 - **启发式估算偏保守**：tokenize 不可用或 `/v1/messages`、`/v1/responses` 请求按字节启发式估算，可能把短请求误判进 D 池，或把超限请求提前拒绝；小输入 + 大 `max_tokens` 也会被当作长请求，这是有意的保守策略。
 - **每副本长请求并发 1**：128K 以上请求每副本同时 1 条、排队 2 条；D 副本只有一张卡，多条 156K–256K 请求会排队。`MAX_NUM_SEQS=2` 是引擎调度上限，不代表 KV 池能同时容纳两条满上下文请求。
 - **金额等确定性计算不可信任模型输出**：历史质量门禁已复现算术错误，折扣、税额、库存、审批金额必须由程序复算；精确字符串场景用 Schema/解析器校验。

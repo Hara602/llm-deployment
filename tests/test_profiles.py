@@ -254,12 +254,21 @@ class ProfileLoadingTest(unittest.TestCase):
         result = source_profile("qwen4-35b-a3b-a", "ENGINE_IMAGE")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "lmsysorg/sglang:qwen4")
+        # MODEL_ROOT stays the authoritative disk location; the effective
+        # MODEL_DIR may switch to the RAM working copy when it is populated
+        # (scripts/model-ram.sh), so accept either snapshot path here.
+        result = source_profile("qwen4-35b-a3b-a", "MODEL_ROOT")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "/data/chr/llm-models")
         result = source_profile("qwen4-35b-a3b-a", "MODEL_DIR")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
+        snapshot = "Qwen4-35B-A3B-NVFP4/bccb3d957c23761ea00833b7c3912af3de71a805"
+        self.assertIn(
             result.stdout,
-            "/data/chr/llm-models/Qwen4-35B-A3B-NVFP4/"
-            "bccb3d957c23761ea00833b7c3912af3de71a805",
+            {
+                f"/data/chr/llm-models/{snapshot}",
+                f"/dev/shm/llm-models/{snapshot}",
+            },
         )
 
     def test_instance_name_defaults_for_legacy_env(self) -> None:

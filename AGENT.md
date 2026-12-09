@@ -18,6 +18,7 @@
 - `scripts/` — 全部运维脚本与代理 / 网关 / 守护的 Python 实现。
 - `tests/` — `unittest` 单测；`tests/quality/` 是业务质量门禁集（`core.json` 40 项，`context-256k.json` 单独跑长上下文）。
 - `models/`、`cache/` — 权重与下载 / 编译缓存（gitignore）。Qwen4 的权重和缓存在 `/data/chr/llm-models`、`/data/chr/llm-cache`（根分区小，勿往根分区放大文件）。
+- Qwen4 权重另有 tmpfs 内存副本 `/dev/shm/llm-models`（Profile 的 `MODEL_RAM_DIR`），由 `scripts/model-ram.sh` 管理；磁盘副本是权威源，重启后内存副本需重新 `sync`（start.sh 会自动做）。
 - `reports/` — 验收、基准、质量测试输出目录。
 - `runs/` — **每次运行部署测试的归档目录**，约定见下文「测试运行归档」。
 
@@ -44,6 +45,7 @@ bash scripts/profile.sh status               # 所有实例容器与端口状态
 bash scripts/profile.sh start <profile>      # 启动（先下载模型）
 bash scripts/profile.sh stop <profile>
 LLM_PROFILE=<profile> bash scripts/download-model.sh
+LLM_PROFILE=<profile> bash scripts/model-ram.sh sync|status|drop  # 权重内存副本（tmpfs）
 LLM_PROFILE=<profile> bash scripts/power.sh status|sleep|wake
 LLM_PROFILE=<profile> bash scripts/verify.sh # 冒烟验证
 python3 scripts/call.py --profile <profile> "你好"
@@ -67,6 +69,7 @@ python3 -m unittest -v tests/test_profiles.py
 ```
 
 - 改准入代理 / 网关 / Profile 逻辑必须跑对应单测；这些测试不依赖 GPU 和真实容器。
+- 改 `common.sh` 挂载选择 / `model_ram.py` / `model-ram.sh` 跑 `python3 -m unittest -v tests/test_model_ram.py`。
 - 涉及推理质量的改动用 `bash scripts/quality-test.sh [label] [cases]`（默认 `tests/quality/core.json`）；近 256K 长上下文用 `tests/quality/context-256k.json` 单独验证，不要混进短请求回归。
 - 质量集判分口径（如 `max_tokens` 预算）变化时要在报告里说明并重跑全集。
 
@@ -116,5 +119,6 @@ python3 scripts/quality-test.py \
 - 只看容器 `Up` 不代表 API 可用，验证要打 `/health`、`/v1/models` 和一次短对话。
 - 金额 / 折扣等确定性计算不要信任模型输出，需程序复算（质量门禁已知问题）。
 - 网关启动前副本网络必须已存在；停副本前先停网关，否则网络清理会被跳过。
+- tmpfs 内存副本重启即清空；`MODEL_RAM_DIR` 就位判定靠 `download-complete.json`，勿手工往内存副本目录塞半份权重。共享主机 swap 压力大时 tmpfs 页可能被换出，用 `model-ram.sh status` 的 `resident_ratio` 检查。
 - `MAX_NUM_SEQS` 是调度上限，不代表 KV pool 能同时容纳多条满上下文请求。
 - FP8 KV cache 的 scale 未校准有告警；生产验收前需用业务样本对比。

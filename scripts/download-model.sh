@@ -156,3 +156,7 @@ print(json.dumps(metadata))
 PY
 
 echo "Model download completed and core files are present."
+
+if [[ -n "$MODEL_RAM_DIR" ]]; then
+  bash "$PROJECT_DIR/scripts/model-ram.sh" sync
+fi
