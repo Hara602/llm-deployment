@@ -131,12 +131,13 @@ curl -s http://127.0.0.1:18010/gateway/health          # 有健康副本 200，�
 - 请求到达已停止的副本时，网关调 `/coldstart/ensure`；守护执行 `start.sh` + `wait-ready.sh`（就绪超时默认 900 秒），期间网关阻塞等待，客户端表现为一次较慢的请求。冷启动需要加载权重和重建 CUDA graph，耗时以实测为准。
 - 启动失败进入 5 分钟退避（`--start-failure-backoff-seconds`），期间返回 503；失败原因见 `cache/coldstart-guard.log`。
 - 守护重启或副本被外部 `profile.sh start` 拉起时会自动收养已运行的容器，状态不会失联。
+- **内存副本锁页（防换出）**：默认启用 `--ram-mlock`（可通过 `COLDSTART_RAM_MLOCK=false` 关闭），对配置了 `MODEL_RAM_DIR` 的模型快照执行 `MAP_SHARED` + `mlock()`（同路径多副本去重只锁一次），保证权重页常驻物理内存而不被换出到 swap；状态见 `/coldstart/stats` 的 `ram_lock` 字段。
 - `scripts/coldstart.sh install-cron` 安装每分钟一次的 watchdog，守护进程意外退出时自动重启。
 
 常用命令与接口：
 
 ```bash
-bash scripts/coldstart.sh status     # 进程状态 + 各副本 state/idle/启动停止次数
+bash scripts/coldstart.sh status     # 进程状态 + 各副本 state/idle/启动停止次数 + ram_lock 状态
 bash scripts/coldstart.sh logs       # 跟踪 cache/coldstart-guard.log
 bash scripts/coldstart.sh restart
 bash scripts/coldstart.sh remove-cron
@@ -145,9 +146,12 @@ curl -s http://127.0.0.1:18020/coldstart/stats | jq .
 # 手动控制单个副本（profile 为 Profile 名）：
 curl -s -X POST -d '{"profile":"qwen4-35b-a3b-d"}' http://127.0.0.1:18020/coldstart/ensure
 curl -s -X POST -d '{"profile":"qwen4-35b-a3b-d"}' http://127.0.0.1:18020/coldstart/stop
+# 手动触发或释放内存副本 mlock 锁页：
+curl -s -X POST -d '{}' http://127.0.0.1:18020/coldstart/ram/lock
+curl -s -X POST -d '{}' http://127.0.0.1:18020/coldstart/ram/unlock
 ```
 
-可调环境变量：`COLDSTART_PROFILES`、`COLDSTART_IDLE_SECONDS`、`COLDSTART_CHECK_INTERVAL_SECONDS`、`COLDSTART_READY_TIMEOUT_SECONDS`、`COLDSTART_HOST`、`COLDSTART_PORT`。
+可调环境变量：`COLDSTART_PROFILES`、`COLDSTART_IDLE_SECONDS`、`COLDSTART_CHECK_INTERVAL_SECONDS`、`COLDSTART_READY_TIMEOUT_SECONDS`、`COLDSTART_RAM_MLOCK`、`COLDSTART_HOST`、`COLDSTART_PORT`。
 
 ## 模型内存副本（tmpfs）
 
@@ -157,8 +161,8 @@ curl -s -X POST -d '{"profile":"qwen4-35b-a3b-d"}' http://127.0.0.1:18020/coldst
 - `scripts/model-ram.sh sync` 把磁盘快照复制进内存区：先复制到 staging 目录、逐文件校验大小后再原子改名生效，**半成品永远不会被引擎挂载**；带文件锁，多副本并发冷启动只拷一次；幂等，已就位时秒回。
 - `start.sh`（含冷启动守护拉起）在启动引擎前自动 `sync`；`common.sh` 检测到内存副本就位（存在 `download-complete.json`）就把只读挂载切到内存副本，否则告警并回退磁盘路径。下载仍写磁盘权威副本，`download-model.sh` 完成后自动刷新内存副本。
 - **重启后 tmpfs 清空**：第一次冷启动会自动从 HDD 重新填充（一次性慢），之后恢复内存速度。也可开机后手动 `sync` 预热。
-- tmpfs 页不会被普通内存压力当作缓存回收，但**可能被换出到 swap**；本机是共享主机且 swap 使用较高，`status` 的 `resident_ratio` 低于 1 时说明部分页已不在内存。
-- 删除内存副本不影响磁盘权威副本；引擎容器运行期间 `drop` 会被拒绝。
+- tmpfs 页不会被普通内存压力当作缓存回收，但在系统全局内存吃紧时**可能被换出到 swap**；`coldstart-guard` 运行时会自动对其执行 `mlock()` 锁页防止换出（需保证进程 `RLIMIT_MEMLOCK` 大于权重体积）。`status` 的 `resident_ratio` 低于 1 时说明部分页不在内存。
+- 删除内存副本不影响磁盘权威副本；引擎容器运行期间 `drop` 会被拒绝；`drop` 执行前会先通知 `coldstart-guard` 解锁 `mlock()` 以便立即释放物理内存，并在 `sync` 完成后自动通知重新锁页。
 
 ```bash
 LLM_PROFILE=qwen4-35b-a3b-a bash scripts/model-ram.sh sync     # 填充/刷新（幂等，四副本共享一份）
@@ -350,7 +354,8 @@ llm-deployment/
 │   └── test-auto-wake.py        # sleep 实例端到端唤醒测试
 ├── tests/
 │   ├── test_admission_proxy.py / test_replica_gateway.py / test_profiles.py
-│   ├── test_model_ram.py        # 内存副本复制/挂载选择单测
+│   ├── test_model_ram.py        # 内存副本复制/锁页/挂载选择单测
+│   ├── test_coldstart_guard.py  # 冷启动守护与 mlock 锁页集成单测
 │   └── quality/                 # core.json（40 项）、context-256k.json、说明
 ├── runs/                        # 每次部署测试的归档（gitignore，见 AGENT.md）
 ├── reports/                     # 验收、基准、巡检输出

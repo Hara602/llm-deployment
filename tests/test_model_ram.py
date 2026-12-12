@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -102,6 +105,14 @@ class CopyTest(unittest.TestCase):
         ]
         self.assertEqual(leftovers, [])
 
+    def test_copy_cleans_stale_staging_dirs(self) -> None:
+        stale = self.ram / "test-model" / f".{REVISION}.staging-999999"
+        stale.mkdir(parents=True)
+        (stale / "leftover.bin").write_bytes(b"stale")
+        result = run_cli("copy", self.disk, self.ram)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(stale.exists())
+
     def test_incomplete_copy_is_redone(self) -> None:
         dest = make_snapshot(self.ram, payload=b"short")
         result = run_cli("copy", self.disk, self.ram)
@@ -134,6 +145,86 @@ class CopyTest(unittest.TestCase):
         self.assertEqual(drop.returncode, 0, drop.stderr)
         self.assertFalse((self.ram / "test-model" / REVISION).exists())
         self.assertTrue((self.source / "config.json").is_file())
+
+    def test_tmpfs_free_bytes_uses_bytes_flag(self) -> None:
+        fake = subprocess.CompletedProcess(
+            ["findmnt"], 0, "tmpfs 10737418240\n", ""
+        )
+        with mock.patch("model_ram.subprocess.run", return_value=fake) as run_mock:
+            avail = model_ram.tmpfs_free_bytes(self.ram)
+        self.assertEqual(avail, 10737418240)
+        cmd = run_mock.call_args.args[0]
+        self.assertIn("-b", cmd)
+
+    def test_snapshot_lock_and_unlock(self) -> None:
+        run_cli("copy", self.disk, self.ram)
+        dest = self.ram / "test-model" / REVISION
+        locker = model_ram.SnapshotLock(
+            dest, lock_path=self.ram / ".model-ram.lock"
+        )
+        locked = locker.lock()
+        self.assertGreater(locked, 0)
+        self.assertTrue(locker.is_locked)
+        self.assertEqual(locker.locked_bytes, locked)
+        self.assertIsNotNone(locker.fingerprint)
+        unlocked = locker.unlock()
+        self.assertEqual(unlocked, 3)
+        self.assertFalse(locker.is_locked)
+        self.assertEqual(locker.locked_bytes, 0)
+
+    def test_snapshot_lock_requires_marker(self) -> None:
+        run_cli("copy", self.disk, self.ram)
+        dest = self.ram / "test-model" / REVISION
+        (dest / model_ram.MARKER_NAME).unlink()
+        locker = model_ram.SnapshotLock(dest)
+        with self.assertRaises(FileNotFoundError):
+            locker.lock()
+
+    def test_snapshot_lock_cancel_event(self) -> None:
+        run_cli("copy", self.disk, self.ram)
+        dest = self.ram / "test-model" / REVISION
+        locker = model_ram.SnapshotLock(dest)
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(InterruptedError):
+            locker.lock(cancel_event=cancel)
+        self.assertFalse(locker.is_locked)
+
+    def test_snapshot_lock_checks_rlimit_memlock(self) -> None:
+        run_cli("copy", self.disk, self.ram)
+        dest = self.ram / "test-model" / REVISION
+        locker = model_ram.SnapshotLock(dest)
+        with mock.patch("model_ram.resource.getrlimit", return_value=(4, 4)):
+            with self.assertRaises(MemoryError):
+                locker.lock()
+        self.assertFalse(locker.is_locked)
+
+    def test_lock_cli_holds_and_exits_cleanly_on_sigterm(self) -> None:
+        run_cli("copy", self.disk, self.ram)
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPTS_DIR / "model_ram.py"),
+             "lock", *copy_args(self.disk, self.ram)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None
+            line = proc.stdout.readline()
+            payload = json.loads(line)
+            self.assertTrue(payload["locked"])
+            self.assertGreater(payload["locked_bytes"], 0)
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=5)
+            self.assertEqual(rc, 0, proc.stderr.read() if proc.stderr else "")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
 
 
 class CommonShSelectionTest(unittest.TestCase):

@@ -31,9 +31,44 @@ ram_args=(
   --revision "$MODEL_REVISION"
 )
 
+notify_coldstart_guard() {
+  local action="$1"
+  local timeout_sec="$2"
+  local host="${COLDSTART_HOST:-127.0.0.1}"
+  local port="${COLDSTART_PORT:-18020}"
+  if [[ "$host" == "0.0.0.0" || "$host" == "::" ]]; then
+    host="127.0.0.1"
+  fi
+  python3 - "$host" "$port" "$action" "$MODEL_RAM_SNAPSHOT_DIR" "$timeout_sec" <<'PY' || true
+import json
+import sys
+import urllib.error
+import urllib.request
+
+host, port, action, ram_snapshot, timeout_sec = sys.argv[1:]
+url = f"http://{host}:{port}/coldstart/ram/{action}"
+body = json.dumps({"ram_snapshot": ram_snapshot}).encode("utf-8")
+req = urllib.request.Request(
+    url,
+    data=body,
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open(req, timeout=float(timeout_sec)) as resp:
+        resp.read()
+except urllib.error.URLError:
+    pass
+except OSError as exc:
+    print(f"model-ram: warning: coldstart-guard {action} notify failed: {exc}", file=sys.stderr)
+PY
+}
+
 case "${1:-}" in
   sync)
     python3 scripts/model_ram.py copy "${ram_args[@]}"
+    notify_coldstart_guard lock 3
     ;;
   status)
     python3 scripts/model_ram.py status "${ram_args[@]}"
@@ -45,6 +80,7 @@ case "${1:-}" in
       echo "Stop the instance first (scripts/profile.sh stop)." >&2
       exit 1
     fi
+    notify_coldstart_guard unlock 20
     python3 scripts/model_ram.py drop "${ram_args[@]}"
     ;;
   -h|--help|help)

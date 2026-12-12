@@ -10,17 +10,26 @@ copied snapshot is never served. Standard library only.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fcntl
+import functools
 import json
+import mmap
 import os
+import resource
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 MARKER_NAME = "download-complete.json"
 COPY_BUFFER_BYTES = 16 * 1024 * 1024
+MLOCK_CHUNK_BYTES = 64 * 1024 * 1024
+_MAP_FAILED = ctypes.c_void_p(-1).value
 
 
 def fail(message: str) -> None:
@@ -79,7 +88,7 @@ def tmpfs_free_bytes(path: Path) -> int | None:
         target = target.parent
     try:
         result = subprocess.run(
-            ["findmnt", "-n", "-o", "FSTYPE,AVAIL", "-T", str(target)],
+            ["findmnt", "-n", "-b", "-o", "FSTYPE,AVAIL", "-T", str(target)],
             capture_output=True,
             text=True,
             timeout=10,
@@ -144,9 +153,13 @@ def copy_locked(source: Path, dest: Path, args: argparse.Namespace) -> int:
             )
 
     dest.parent.mkdir(parents=True, exist_ok=True)
+    for stale in dest.parent.iterdir():
+        if stale.is_dir() and (
+            stale.name.startswith(f".{dest.name}.staging-")
+            or stale.name.startswith(f".{dest.name}.old-")
+        ):
+            shutil.rmtree(stale, ignore_errors=True)
     staging = dest.parent / f".{dest.name}.staging-{os.getpid()}"
-    if staging.exists():
-        shutil.rmtree(staging)
     staging.mkdir(parents=True)
     started = time.monotonic()
     copied_bytes = 0
@@ -242,6 +255,179 @@ def do_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def snapshot_fingerprint(snapshot: Path) -> tuple[tuple[str, int, int, int, int], ...] | None:
+    """Return a stat fingerprint for all files in a completed snapshot, or None."""
+    if read_marker(snapshot) is None or not snapshot.is_dir():
+        return None
+    entries: list[tuple[str, int, int, int, int]] = []
+    try:
+        for path in sorted(snapshot.rglob("*")):
+            if not path.is_file():
+                continue
+            st = path.stat()
+            entries.append((
+                str(path.relative_to(snapshot)),
+                st.st_dev,
+                st.st_ino,
+                st.st_size,
+                st.st_mtime_ns,
+            ))
+    except OSError:
+        return None
+    return tuple(entries) if entries else None
+
+
+@functools.lru_cache(maxsize=1)
+def _load_libc() -> ctypes.CDLL:
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    libc.mmap.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_longlong,
+    ]
+    libc.mmap.restype = ctypes.c_void_p
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.munmap.restype = ctypes.c_int
+    libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.mlock.restype = ctypes.c_int
+    libc.munlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.munlock.restype = ctypes.c_int
+    return libc
+
+
+def _unmap_mappings(libc: ctypes.CDLL, mappings: list[tuple[str, int, int]]) -> None:
+    for _, addr, size in reversed(mappings):
+        libc.munlock(ctypes.c_void_p(addr), size)
+        libc.munmap(ctypes.c_void_p(addr), size)
+
+
+class SnapshotLock:
+    """Hold MAP_SHARED + mlock() mappings for a RAM snapshot to prevent swap-out."""
+
+    def __init__(self, snapshot: Path, lock_path: Path | None = None) -> None:
+        self.snapshot = snapshot
+        self.lock_path = lock_path
+        self._lock = threading.Lock()
+        self._mappings: list[tuple[str, int, int]] = []
+        self.fingerprint: tuple[tuple[str, int, int, int, int], ...] | None = None
+        self.total_bytes = 0
+        self.locked_bytes = 0
+        self.file_count = 0
+
+    @property
+    def is_locked(self) -> bool:
+        with self._lock:
+            return self.fingerprint is not None
+
+    def _open_and_mmap(
+        self, libc: ctypes.CDLL
+    ) -> tuple[
+        tuple[tuple[str, int, int, int, int], ...],
+        list[tuple[str, int, int]],
+        int,
+    ]:
+        fp = snapshot_fingerprint(self.snapshot)
+        if fp is None:
+            raise FileNotFoundError(
+                f"RAM snapshot is missing or incomplete: {self.snapshot}"
+            )
+        total_bytes = sum(size for _, _, _, size, _ in fp)
+        soft_limit, _ = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+        if soft_limit != resource.RLIM_INFINITY and total_bytes > soft_limit:
+            raise MemoryError(
+                f"snapshot needs {total_bytes / 2**30:.2f} GiB but "
+                f"RLIMIT_MEMLOCK is {soft_limit / 2**30:.2f} GiB"
+            )
+
+        mappings: list[tuple[str, int, int]] = []
+        try:
+            for relative, _, _, size, _ in fp:
+                if size == 0:
+                    continue
+                file_path = self.snapshot / relative
+                fd = os.open(file_path, os.O_RDONLY)
+                try:
+                    addr = libc.mmap(
+                        None,
+                        size,
+                        mmap.PROT_READ,
+                        mmap.MAP_SHARED,
+                        fd,
+                        0,
+                    )
+                    if addr is None or addr == _MAP_FAILED:
+                        err = ctypes.get_errno()
+                        raise OSError(err, os.strerror(err), str(file_path))
+                finally:
+                    os.close(fd)
+                mappings.append((relative, int(addr), size))
+        except Exception:
+            _unmap_mappings(libc, mappings)
+            raise
+        return fp, mappings, total_bytes
+
+    def lock(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+        progress_cb: Callable[[int, int], None] | None = None,
+        chunk_bytes: int = MLOCK_CHUNK_BYTES,
+    ) -> int:
+        self.unlock()
+        libc = _load_libc()
+        if self.lock_path is not None and self.lock_path.parent.is_dir():
+            with self.lock_path.open("a+") as lock_file:
+                fcntl.flock(lock_file, fcntl.LOCK_SH)
+                fp, mappings, total_bytes = self._open_and_mmap(libc)
+        else:
+            fp, mappings, total_bytes = self._open_and_mmap(libc)
+
+        locked_so_far = 0
+        try:
+            for relative, addr, size in mappings:
+                offset = 0
+                while offset < size:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("mlock cancelled")
+                    length = min(chunk_bytes, size - offset)
+                    rc = libc.mlock(ctypes.c_void_p(addr + offset), length)
+                    if rc != 0:
+                        err = ctypes.get_errno()
+                        raise OSError(
+                            err, os.strerror(err), str(self.snapshot / relative)
+                        )
+                    offset += length
+                    locked_so_far += length
+                    if progress_cb is not None:
+                        progress_cb(locked_so_far, total_bytes)
+        except Exception:
+            _unmap_mappings(libc, mappings)
+            raise
+
+        with self._lock:
+            self._mappings = mappings
+            self.fingerprint = fp
+            self.total_bytes = total_bytes
+            self.locked_bytes = total_bytes
+            self.file_count = len(fp)
+        return total_bytes
+
+    def unlock(self) -> int:
+        with self._lock:
+            mappings = self._mappings
+            self._mappings = []
+            self.fingerprint = None
+            self.total_bytes = 0
+            self.locked_bytes = 0
+            self.file_count = 0
+        if mappings:
+            _unmap_mappings(_load_libc(), mappings)
+        return len(mappings)
+
+
 def do_drop(args: argparse.Namespace) -> int:
     dest = snapshot_dir(Path(args.ram_root), args.model_id, args.revision)
     if not dest.exists():
@@ -256,6 +442,46 @@ def do_drop(args: argparse.Namespace) -> int:
     return 0
 
 
+def do_lock(args: argparse.Namespace) -> int:
+    dest = snapshot_dir(Path(args.ram_root), args.model_id, args.revision)
+    ram_root = Path(args.ram_root)
+    locker = SnapshotLock(dest, lock_path=ram_root / ".model-ram.lock")
+    stop_event = threading.Event()
+
+    def _stop(_signum: int, _frame: object) -> None:
+        stop_event.set()
+
+    prev_int = signal.signal(signal.SIGINT, _stop)
+    prev_term = signal.signal(signal.SIGTERM, _stop)
+    try:
+        started = time.monotonic()
+        locked_bytes = locker.lock(cancel_event=stop_event)
+        elapsed = time.monotonic() - started
+        print(
+            json.dumps(
+                {
+                    "model_id": args.model_id,
+                    "revision": args.revision,
+                    "ram_snapshot": str(dest),
+                    "locked": True,
+                    "locked_bytes": locked_bytes,
+                    "file_count": locker.file_count,
+                    "duration_seconds": round(elapsed, 2),
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        stop_event.wait()
+    except (FileNotFoundError, MemoryError, OSError, InterruptedError) as exc:
+        fail(str(exc))
+    finally:
+        locker.unlock()
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+    return 0
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -263,6 +489,7 @@ def parse_args() -> argparse.Namespace:
         ("copy", "copy the disk snapshot into the RAM directory"),
         ("status", "report RAM copy presence and residency as JSON"),
         ("drop", "delete the RAM copy of this revision"),
+        ("lock", "mlock the RAM snapshot in physical memory until signaled"),
     ):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("--model-root", required=True)
@@ -274,7 +501,12 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    handlers = {"copy": do_copy, "status": do_status, "drop": do_drop}
+    handlers = {
+        "copy": do_copy,
+        "status": do_status,
+        "drop": do_drop,
+        "lock": do_lock,
+    }
     return handlers[args.command](args)
 
 

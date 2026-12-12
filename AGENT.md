@@ -18,7 +18,7 @@
 - `scripts/` — 全部运维脚本与代理 / 网关 / 守护的 Python 实现。
 - `tests/` — `unittest` 单测；`tests/quality/` 是业务质量门禁集（`core.json` 40 项，`context-256k.json` 单独跑长上下文）。
 - `models/`、`cache/` — 权重与下载 / 编译缓存（gitignore）。Qwen4 的权重和缓存在 `/data/chr/llm-models`、`/data/chr/llm-cache`（根分区小，勿往根分区放大文件）。
-- Qwen4 权重另有 tmpfs 内存副本 `/dev/shm/llm-models`（Profile 的 `MODEL_RAM_DIR`），由 `scripts/model-ram.sh` 管理；磁盘副本是权威源，重启后内存副本需重新 `sync`（start.sh 会自动做）。
+- Qwen4 权重另有 tmpfs 内存副本 `/dev/shm/llm-models`（Profile 的 `MODEL_RAM_DIR`），由 `scripts/model-ram.sh` 管理；磁盘副本是权威源，重启后内存副本需重新 `sync`（start.sh 会自动做）。`coldstart-guard` 默认对已就位的内存副本执行 `mlock()` 锁页防换出（`COLDSTART_RAM_MLOCK=true`）。
 - `reports/` — 验收、基准、质量测试输出目录。
 - `runs/` — **每次运行部署测试的归档目录**，约定见下文「测试运行归档」。
 
@@ -69,7 +69,7 @@ python3 -m unittest -v tests/test_profiles.py
 ```
 
 - 改准入代理 / 网关 / Profile 逻辑必须跑对应单测；这些测试不依赖 GPU 和真实容器。
-- 改 `common.sh` 挂载选择 / `model_ram.py` / `model-ram.sh` 跑 `python3 -m unittest -v tests/test_model_ram.py`。
+- 改 `common.sh` 挂载选择 / `model_ram.py` / `model-ram.sh` / `coldstart_guard.py` 跑 `python3 -m unittest -v tests/test_model_ram.py tests/test_coldstart_guard.py`。
 - 涉及推理质量的改动用 `bash scripts/quality-test.sh [label] [cases]`（默认 `tests/quality/core.json`）；近 256K 长上下文用 `tests/quality/context-256k.json` 单独验证，不要混进短请求回归。
 - 质量集判分口径（如 `max_tokens` 预算）变化时要在报告里说明并重跑全集。
 

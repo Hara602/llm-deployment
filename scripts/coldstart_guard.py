@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -24,6 +25,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import model_ram  # noqa: E402
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -38,6 +45,12 @@ STATE_STOPPED = "stopped"
 STATE_STARTING = "starting"
 STATE_RUNNING = "running"
 STATE_FAILED = "failed"
+
+RAM_STATE_ABSENT = "absent"
+RAM_STATE_LOCKING = "locking"
+RAM_STATE_LOCKED = "locked"
+RAM_STATE_UNLOCKED = "unlocked"
+RAM_STATE_FAILED = "failed"
 
 
 def load_env_file(path: Path) -> dict[str, str]:
@@ -101,6 +114,338 @@ class Replica:
         }
 
 
+@dataclass
+class RamSnapshotEntry:
+    ram_snapshot: Path
+    disk_snapshot: Path
+    ram_root: Path
+    model_id: str
+    revision: str
+    profiles: list[str]
+    locker: model_ram.SnapshotLock
+    state: str = RAM_STATE_ABSENT
+    total_bytes: int = 0
+    locked_bytes: int = 0
+    file_count: int = 0
+    last_error: str | None = None
+    last_lock_duration_seconds: float | None = None
+    retry_not_before: float = 0.0
+    manual_unlock: bool = False
+    lock_requested: bool = False
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+
+    def snapshot_dict(self) -> dict[str, Any]:
+        return {
+            "ram_snapshot": str(self.ram_snapshot),
+            "model_id": self.model_id,
+            "revision": self.revision,
+            "profiles": list(self.profiles),
+            "state": self.state,
+            "file_count": self.file_count,
+            "total_bytes": self.total_bytes,
+            "locked_bytes": self.locked_bytes,
+            "last_lock_duration_seconds": self.last_lock_duration_seconds,
+            "last_error": self.last_error,
+        }
+
+
+class RamLockManager:
+    """Keep profile MODEL_RAM_DIR snapshots mlock()ed in physical RAM."""
+
+    def __init__(
+        self,
+        replicas: dict[str, Replica],
+        *,
+        enabled: bool = True,
+        failure_backoff_seconds: float = 300.0,
+        project_dir: Path = PROJECT_DIR,
+    ) -> None:
+        self.enabled = enabled
+        self.failure_backoff_seconds = failure_backoff_seconds
+        self.entries: dict[str, RamSnapshotEntry] = {}
+        self._cond = threading.Condition()
+        self._stop_event = threading.Event()
+        self._worker: threading.Thread | None = None
+        if not enabled:
+            return
+        for profile, replica in replicas.items():
+            ram_dir = replica.env.get("MODEL_RAM_DIR", "").strip()
+            if not ram_dir:
+                continue
+            model_id = replica.env.get("MODEL_ID", "").strip()
+            revision = replica.env.get("MODEL_REVISION", "").strip()
+            if not model_id or not revision:
+                continue
+            ram_root = Path(ram_dir)
+            if not ram_root.is_absolute():
+                raise ValueError(
+                    f"profile {profile} MODEL_RAM_DIR must be absolute: {ram_dir}"
+                )
+            model_root = Path(
+                replica.env.get("MODEL_ROOT", "").strip()
+                or str(project_dir / "models")
+            )
+            ram_snap = model_ram.snapshot_dir(ram_root, model_id, revision)
+            disk_snap = model_ram.snapshot_dir(model_root, model_id, revision)
+            key = str(ram_snap)
+            if key in self.entries:
+                self.entries[key].profiles.append(profile)
+            else:
+                self.entries[key] = RamSnapshotEntry(
+                    ram_snapshot=ram_snap,
+                    disk_snapshot=disk_snap,
+                    ram_root=ram_root,
+                    model_id=model_id,
+                    revision=revision,
+                    profiles=[profile],
+                    locker=model_ram.SnapshotLock(
+                        ram_snap, lock_path=ram_root / ".model-ram.lock"
+                    ),
+                )
+
+    def start(self) -> None:
+        if not self.enabled or not self.entries:
+            return
+        self._stop_event.clear()
+        self._worker = threading.Thread(
+            target=self._worker_loop, name="coldstart-ram-lock", daemon=True
+        )
+        self._worker.start()
+        self.reconcile()
+
+    def stop(self) -> None:
+        if not self.enabled:
+            return
+        self._stop_event.set()
+        self.unlock(for_shutdown=True)
+        with self._cond:
+            self._cond.notify_all()
+        if self._worker is not None and self._worker.is_alive():
+            self._worker.join(timeout=10)
+
+    def _matches(
+        self,
+        entry: RamSnapshotEntry,
+        *,
+        profile: str | None,
+        ram_snapshot: str | None,
+    ) -> bool:
+        if profile and profile not in entry.profiles:
+            return False
+        if ram_snapshot and str(entry.ram_snapshot) != ram_snapshot:
+            return False
+        return True
+
+    def _snapshot_ready(
+        self, entry: RamSnapshotEntry
+    ) -> tuple[tuple[str, int, int, int, int], ...] | None:
+        marker = model_ram.read_marker(entry.ram_snapshot)
+        if marker is None:
+            return None
+        if (
+            marker.get("model_id") != entry.model_id
+            or marker.get("revision") != entry.revision
+        ):
+            return None
+        if entry.disk_snapshot.is_dir() and not model_ram.copy_matches(
+            entry.disk_snapshot, entry.ram_snapshot
+        ):
+            return None
+        return model_ram.snapshot_fingerprint(entry.ram_snapshot)
+
+    def reconcile(
+        self,
+        *,
+        force: bool = False,
+        profile: str | None = None,
+        ram_snapshot: str | None = None,
+    ) -> None:
+        if not self.enabled or self._stop_event.is_set():
+            return
+        for entry in self.entries.values():
+            if not self._matches(entry, profile=profile, ram_snapshot=ram_snapshot):
+                continue
+            fp = self._snapshot_ready(entry)
+            if fp is None:
+                with self._cond:
+                    if entry.state == RAM_STATE_LOCKING:
+                        entry.cancel_event.set()
+                        entry.lock_requested = False
+                        continue
+                entry.locker.unlock()
+                with self._cond:
+                    entry.state = RAM_STATE_ABSENT
+                    entry.manual_unlock = False
+                    entry.lock_requested = False
+                    entry.total_bytes = 0
+                    entry.locked_bytes = 0
+                    entry.file_count = 0
+                    entry.last_error = None
+                continue
+
+            if entry.locker.is_locked and entry.locker.fingerprint != fp:
+                entry.locker.unlock()
+
+            with self._cond:
+                if entry.state == RAM_STATE_LOCKING:
+                    continue
+                if entry.locker.is_locked:
+                    entry.state = RAM_STATE_LOCKED
+                    continue
+                if force:
+                    entry.manual_unlock = False
+                    entry.retry_not_before = 0.0
+                if entry.manual_unlock:
+                    entry.state = RAM_STATE_UNLOCKED
+                    continue
+                if (
+                    entry.state == RAM_STATE_FAILED
+                    and time.monotonic() < entry.retry_not_before
+                ):
+                    continue
+                entry.lock_requested = True
+                self._cond.notify_all()
+
+    def unlock(
+        self,
+        *,
+        profile: str | None = None,
+        ram_snapshot: str | None = None,
+        for_shutdown: bool = False,
+        timeout: float = 15.0,
+    ) -> None:
+        if not self.enabled:
+            return
+        for entry in self.entries.values():
+            if not self._matches(entry, profile=profile, ram_snapshot=ram_snapshot):
+                continue
+            with self._cond:
+                if not for_shutdown:
+                    entry.manual_unlock = True
+                entry.lock_requested = False
+                entry.cancel_event.set()
+                deadline = time.monotonic() + timeout
+                while entry.state == RAM_STATE_LOCKING:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(timeout=remaining)
+            entry.locker.unlock()
+            with self._cond:
+                if entry.state != RAM_STATE_LOCKING:
+                    entry.state = (
+                        RAM_STATE_UNLOCKED if not for_shutdown else entry.state
+                    )
+                    entry.locked_bytes = 0
+                    entry.total_bytes = 0
+                    entry.file_count = 0
+                    entry.last_error = None
+                    self._cond.notify_all()
+
+    def _next_pending(self) -> RamSnapshotEntry | None:
+        for entry in self.entries.values():
+            if entry.lock_requested and not entry.manual_unlock:
+                return entry
+        return None
+
+    def _worker_loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self._cond:
+                entry = self._next_pending()
+                while entry is None and not self._stop_event.is_set():
+                    self._cond.wait(timeout=1.0)
+                    entry = self._next_pending()
+                if self._stop_event.is_set() or entry is None:
+                    return
+                entry.lock_requested = False
+                entry.cancel_event.clear()
+                entry.state = RAM_STATE_LOCKING
+                entry.last_error = None
+                entry.locked_bytes = 0
+                self._cond.notify_all()
+
+            self._lock_one(entry)
+
+    def _lock_one(self, entry: RamSnapshotEntry) -> None:
+        started = time.monotonic()
+
+        def _on_progress(locked: int, total: int) -> None:
+            with self._cond:
+                entry.locked_bytes = locked
+                entry.total_bytes = total
+
+        try:
+            if self._snapshot_ready(entry) is None:
+                raise FileNotFoundError(
+                    f"RAM snapshot missing or stale: {entry.ram_snapshot}"
+                )
+            entry.locker.lock(
+                cancel_event=entry.cancel_event,
+                progress_cb=_on_progress,
+            )
+        except (InterruptedError, FileNotFoundError) as exc:
+            entry.locker.unlock()
+            with self._cond:
+                if entry.manual_unlock and isinstance(exc, InterruptedError):
+                    entry.state = RAM_STATE_UNLOCKED
+                else:
+                    entry.state = RAM_STATE_ABSENT
+                entry.locked_bytes = 0
+                entry.total_bytes = 0
+                entry.file_count = 0
+                self._cond.notify_all()
+            return
+        except (MemoryError, OSError) as exc:
+            entry.locker.unlock()
+            with self._cond:
+                entry.state = RAM_STATE_FAILED
+                entry.last_error = str(exc)
+                entry.locked_bytes = 0
+                entry.retry_not_before = (
+                    time.monotonic() + self.failure_backoff_seconds
+                )
+                self._cond.notify_all()
+            print(f"ram-mlock FAILED {entry.ram_snapshot}: {exc}", flush=True)
+            return
+
+        duration = round(time.monotonic() - started, 2)
+        with self._cond:
+            cancelled = entry.cancel_event.is_set() or self._stop_event.is_set()
+        if cancelled:
+            entry.locker.unlock()
+            with self._cond:
+                entry.state = (
+                    RAM_STATE_UNLOCKED if entry.manual_unlock else RAM_STATE_ABSENT
+                )
+                entry.locked_bytes = 0
+                entry.total_bytes = 0
+                entry.file_count = 0
+                self._cond.notify_all()
+            return
+
+        with self._cond:
+            entry.state = RAM_STATE_LOCKED
+            entry.total_bytes = entry.locker.total_bytes
+            entry.locked_bytes = entry.locker.locked_bytes
+            entry.file_count = entry.locker.file_count
+            entry.last_lock_duration_seconds = duration
+            entry.last_error = None
+            entry.retry_not_before = 0.0
+            self._cond.notify_all()
+        print(
+            f"ram-mlock ready: {entry.ram_snapshot} "
+            f"({entry.locked_bytes / 2**30:.2f} GiB in {duration:.2f}s)",
+            flush=True,
+        )
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._cond:
+            return {
+                "enabled": self.enabled,
+                "snapshots": [entry.snapshot_dict() for entry in self.entries.values()],
+            }
+
+
 class Guard:
     def __init__(
         self,
@@ -110,6 +455,7 @@ class Guard:
         check_interval_seconds: float,
         ready_timeout_seconds: float,
         start_failure_backoff_seconds: float,
+        ram_mlock: bool = True,
         project_dir: Path = PROJECT_DIR,
     ) -> None:
         self.project_dir = project_dir
@@ -124,6 +470,12 @@ class Guard:
                 if key not in env:
                     raise ValueError(f"profile {profile} is missing {key}")
             self.replicas[profile] = Replica(profile=profile, env=env)
+        self.ram_lock = RamLockManager(
+            self.replicas,
+            enabled=ram_mlock,
+            failure_backoff_seconds=start_failure_backoff_seconds,
+            project_dir=project_dir,
+        )
         self._stop_event = threading.Event()
         self._monitor: threading.Thread | None = None
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -134,6 +486,7 @@ class Guard:
     def start(self) -> None:
         for replica in self.replicas.values():
             self._sync_state(replica)
+        self.ram_lock.start()
         self._monitor = threading.Thread(
             target=self._monitor_loop, name="coldstart-monitor", daemon=True
         )
@@ -143,6 +496,7 @@ class Guard:
         self._stop_event.set()
         if self._monitor is not None and self._monitor.is_alive():
             self._monitor.join(timeout=5)
+        self.ram_lock.stop()
 
     def _sync_state(self, replica: Replica) -> None:
         result = docker_command(
@@ -260,11 +614,12 @@ class Guard:
                 admission = replica.env.get("ADMISSION_CONTAINER_NAME")
                 if admission:
                     docker_command("rm", "-f", admission, timeout=60)
-                started = self._run_script("start.sh", replica, timeout=300)
+                started = self._run_script("start.sh", replica, timeout=600)
                 if started.returncode != 0:
                     raise RuntimeError(
                         f"start.sh failed: {started.stderr.strip()[-500:]}"
                     )
+                self.ram_lock.reconcile(force=True, profile=profile)
             ready = self._run_script(
                 "wait-ready.sh", replica, timeout=self.ready_timeout_seconds + 60
             )
@@ -314,6 +669,10 @@ class Guard:
                     self._maybe_idle_stop(replica)
                 except Exception as exc:
                     print(f"coldstart monitor error: {exc}", flush=True)
+            try:
+                self.ram_lock.reconcile()
+            except Exception as exc:
+                print(f"coldstart ram-lock monitor error: {exc}", flush=True)
 
     def _maybe_idle_stop(self, replica: Replica) -> None:
         with replica.lock:
@@ -351,6 +710,7 @@ class Guard:
             "service": "coldstart-guard",
             "idle_seconds": self.idle_seconds,
             "replicas": [replica.snapshot() for replica in self.replicas.values()],
+            "ram_lock": self.ram_lock.snapshot(),
         }
 
 
@@ -439,6 +799,29 @@ class GuardHandler(BaseHTTPRequestHandler):
             self.server.guard.stop_replica(replica)
             self._send_json(200, replica.snapshot())
             return
+        if path == "/coldstart/ram/lock":
+            try:
+                document = json.loads(raw or b"{}")
+            except json.JSONDecodeError:
+                document = {}
+            self.server.guard.ram_lock.reconcile(
+                force=True,
+                profile=document.get("profile") or None,
+                ram_snapshot=document.get("ram_snapshot") or None,
+            )
+            self._send_json(200, self.server.guard.ram_lock.snapshot())
+            return
+        if path == "/coldstart/ram/unlock":
+            try:
+                document = json.loads(raw or b"{}")
+            except json.JSONDecodeError:
+                document = {}
+            self.server.guard.ram_lock.unlock(
+                profile=document.get("profile") or None,
+                ram_snapshot=document.get("ram_snapshot") or None,
+            )
+            self._send_json(200, self.server.guard.ram_lock.snapshot())
+            return
         self._send_json(404, {"error": "not found"})
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
@@ -468,6 +851,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--check-interval-seconds", type=float, default=30.0)
     parser.add_argument("--ready-timeout-seconds", type=float, default=900.0)
     parser.add_argument("--start-failure-backoff-seconds", type=float, default=300.0)
+    parser.add_argument(
+        "--ram-mlock",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="mlock MODEL_RAM_DIR snapshots in physical RAM (default: enabled)",
+    )
     return parser.parse_args()
 
 
@@ -480,11 +869,17 @@ def main() -> int:
             check_interval_seconds=args.check_interval_seconds,
             ready_timeout_seconds=args.ready_timeout_seconds,
             start_failure_backoff_seconds=args.start_failure_backoff_seconds,
+            ram_mlock=args.ram_mlock,
         )
     except (ValueError, OSError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
     server = GuardHTTPServer((args.host, args.port), guard)
+
+    def _handle_sigterm(_signum: int, _frame: object) -> None:
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     guard.start()
     print(
         json.dumps(
@@ -493,6 +888,7 @@ def main() -> int:
                 "listen": f"{args.host}:{args.port}",
                 "profiles": args.profile,
                 "idle_seconds": args.idle_seconds,
+                "ram_mlock": args.ram_mlock,
             },
             ensure_ascii=False,
         ),
@@ -500,7 +896,7 @@ def main() -> int:
     )
     try:
         server.serve_forever(poll_interval=0.5)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
         server.server_close()

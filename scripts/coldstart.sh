@@ -13,6 +13,7 @@ GUARD_PORT="${COLDSTART_PORT:-18020}"
 IDLE_SECONDS="${COLDSTART_IDLE_SECONDS:-1800}"
 CHECK_INTERVAL="${COLDSTART_CHECK_INTERVAL_SECONDS:-30}"
 READY_TIMEOUT="${COLDSTART_READY_TIMEOUT_SECONDS:-900}"
+RAM_MLOCK="${COLDSTART_RAM_MLOCK:-true}"
 PROFILES="${COLDSTART_PROFILES:-qwen4-35b-a3b-a qwen4-35b-a3b-b qwen4-35b-a3b-c qwen4-35b-a3b-d}"
 
 mkdir -p "$PROJECT_DIR/cache"
@@ -38,6 +39,10 @@ start_guard() {
     fi
     profile_args+=(--profile "$profile")
   done
+  local mlock_flag="--ram-mlock"
+  case "${RAM_MLOCK,,}" in
+    false|0|no|off) mlock_flag="--no-ram-mlock" ;;
+  esac
   setsid nohup python3 scripts/coldstart_guard.py \
     "${profile_args[@]}" \
     --host "$GUARD_HOST" \
@@ -45,6 +50,7 @@ start_guard() {
     --idle-seconds "$IDLE_SECONDS" \
     --check-interval-seconds "$CHECK_INTERVAL" \
     --ready-timeout-seconds "$READY_TIMEOUT" \
+    "$mlock_flag" \
     >>"$LOG_FILE" 2>&1 < /dev/null &
   echo $! >"$PID_FILE"
   sleep 1
@@ -120,7 +126,8 @@ case "${1:-}" in
   *)
     echo "Usage: $0 {start|stop|restart|status|logs|watchdog|install-cron|remove-cron}" >&2
     echo "Env: COLDSTART_PROFILES, COLDSTART_IDLE_SECONDS (default 1800)," >&2
-    echo "     COLDSTART_PORT (18020), COLDSTART_READY_TIMEOUT_SECONDS (900)" >&2
+    echo "     COLDSTART_PORT (18020), COLDSTART_READY_TIMEOUT_SECONDS (900)," >&2
+    echo "     COLDSTART_RAM_MLOCK (true)" >&2
     exit 2
     ;;
 esac
