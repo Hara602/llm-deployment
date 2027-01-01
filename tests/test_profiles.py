@@ -147,6 +147,30 @@ class ProfileFilesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "")
 
+    def test_qwen4_fp8_512k_experiment(self) -> None:
+        name = "qwen4-fp8-512k"
+        profile = parse_env_file(PROFILES_DIR / f"{name}.env")
+        self.assertEqual(profile["ENGINE"], "sglang")
+        self.assertEqual(profile["MODEL_SOURCE"], "modelscope")
+        self.assertEqual(profile["MODEL_ID"], "Qwen/Qwen4-35B-A3B-FP8")
+        self.assertRegex(profile["MODEL_REVISION"], r"^[0-9a-f]{40}$")
+        self.assertEqual(profile["TP_SIZE"], "2")
+        self.assertEqual(len(set(profile["GPU_IDS"].split(","))), 2)
+        self.assertEqual(profile["MAX_MODEL_LEN"], "524288")
+        self.assertGreater(int(profile["SGLANG_MAX_TOTAL_TOKENS"]), 524288)
+        self.assertEqual(profile["SGLANG_PLE_OFFLOAD_EMBEDDING"], "true")
+        self.assertEqual(profile["SGLANG_SPECULATIVE_ALGORITHM"], "NEXTN")
+        self.assertEqual(profile["SGLANG_SPECULATIVE_NUM_STEPS"], "3")
+        self.assertEqual(profile["SGLANG_SPECULATIVE_EAGLE_TOPK"], "1")
+        self.assertEqual(profile["SGLANG_SPECULATIVE_NUM_DRAFT_TOKENS"], "4")
+        self.assertEqual(profile["MODEL_RAM_DIR"], "")
+        result = source_profile(name, "MODEL_DIR")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            f"/data/chr/llm-models/Qwen4-35B-A3B-FP8/{profile['MODEL_REVISION']}",
+        )
+
     def test_profiles_use_distinct_instances(self) -> None:
         profiles = {
             path.stem: parse_env_file(path)

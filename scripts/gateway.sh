@@ -10,7 +10,8 @@ CONTAINER_NAME="${GATEWAY_CONTAINER_NAME:-llm-9b-gateway}"
 GATEWAY_HOST="${GATEWAY_HOST:-127.0.0.1}"
 GATEWAY_PORT="${GATEWAY_PORT:-18010}"
 PROFILE_A="${GATEWAY_PROFILE_A:-qwen3.5-9b-a}"
-PROFILE_B="${GATEWAY_PROFILE_B:-qwen3.5-9b-b}"
+# An explicit empty B selects a single upstream, e.g. a TP=2 instance.
+PROFILE_B="${GATEWAY_PROFILE_B-qwen3.5-9b-b}"
 PROFILE_C="${GATEWAY_PROFILE_C:-}"
 PROFILE_D="${GATEWAY_PROFILE_D:-}"
 HEALTH_INTERVAL="${GATEWAY_HEALTH_INTERVAL_SECONDS:-30}"
@@ -48,9 +49,8 @@ require_profile() {
 }
 
 load_settings() {
-  require_profile "$PROFILE_A"
-  require_profile "$PROFILE_B"
-  PROFILES=("$PROFILE_A" "$PROFILE_B")
+  PROFILES=("$PROFILE_A")
+  [[ -n "$PROFILE_B" ]] && PROFILES+=("$PROFILE_B")
   [[ -n "$PROFILE_C" ]] && PROFILES+=("$PROFILE_C")
   [[ -n "$PROFILE_D" ]] && PROFILES+=("$PROFILE_D")
   ADMISSIONS=()
@@ -83,7 +83,7 @@ usage() {
 Usage: scripts/gateway.sh <command>
 
 Commands:
-  start     Start the gateway (both replica networks must exist)
+  start     Start the gateway (all configured networks must exist)
   stop      Stop and remove the gateway container
   status    Show container state and upstream counters
   logs      Follow gateway logs
@@ -93,7 +93,7 @@ Endpoints:
   stats:   http://$GATEWAY_HOST:$GATEWAY_PORT/gateway/stats
   health:  http://$GATEWAY_HOST:$GATEWAY_PORT/gateway/health
 
-Replica profiles: $PROFILE_A, $PROFILE_B${PROFILE_C:+, $PROFILE_C}${PROFILE_D:+, $PROFILE_D}
+Replica profiles: $PROFILE_A${PROFILE_B:+, $PROFILE_B}${PROFILE_C:+, $PROFILE_C}${PROFILE_D:+, $PROFILE_D}
 Overrides: GATEWAY_HOST, GATEWAY_PORT, GATEWAY_CONTAINER_NAME,
            GATEWAY_PROFILE_A, GATEWAY_PROFILE_B, GATEWAY_PROFILE_C,
            GATEWAY_PROFILE_D, GATEWAY_IMAGE
@@ -151,6 +151,8 @@ start_gateway() {
   routing_args=()
   if [[ "$LONG_CONTEXT_THRESHOLD" != "0" ]]; then
     routing_args=(--long-context-threshold "$LONG_CONTEXT_THRESHOLD")
+  fi
+  if [[ "$LONG_CONTEXT_THRESHOLD" != "0" || "${#PROFILES[@]}" == 1 ]]; then
     for capacity in "${CAPACITIES[@]}"; do
       routing_args+=(--upstream-max-model-len "${capacity:-0}")
     done
