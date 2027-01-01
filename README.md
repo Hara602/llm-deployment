@@ -2,11 +2,12 @@
 
 本项目使用 Docker 在共享 GPU 主机上提供兼容 OpenAI API 的本地文本推理服务，同时支持 **vLLM** 和 **SGLang** 两种推理引擎，通过 Profile 机制管理多个模型实例。
 
-**当前部署（2027-01-01）** 使用 SGLang 在 GPU 1、2 上以 TP=2 运行一个 `Qwen/Qwen4-35B-A3B-FP8` 实例。统一入口为 `http://127.0.0.1:18010/v1`，模型名为 `qwen4-fp8-512k`。聊天接口也已验证兼容旧名 `qwen4-35b-a3b`。
+**当前部署（2027-01-01）** 使用 SGLang 在 GPU 1、2、3 上各运行一个 `RadixArk/Qwen4-35B-A3B-NVFP4` 实例。统一入口为 `http://127.0.0.1:18010/v1`，模型名为 `qwen4-35b-a3b`。
 
-- **512K 上下文**共 524,288 个位置，NEXTN 预留 4 个。含模板的输入加最大输出应不超过 **524,284 tokens**。引擎并发为 1。[双卡实测报告](reports/qwen4-fp8-512k-mtp-2027-01-01.md)
-- **按需启动**由网关和冷启动守护配合完成。空闲 30 分钟后停止容器，释放两张 GPU。直连 18007 需要实例已经运行。
-- 旧 NVFP4 副本 B 和 D 分别占用 GPU 2 和 1，与当前实例互斥。切换前要一并调整网关和守护，避免意外唤醒旧副本。
+- **256K** 副本 D 在 GPU 1，端口 18006。窗口为 262,144 tokens，关闭 MTP。
+- **164K** 副本 B、C 分别在 GPU 2、3，端口 18004、18005。窗口均为 167,936 tokens，启用 NEXTN。
+- 网关按需唤醒副本。各副本空闲 30 分钟后释放显存，直连端口仅在对应副本运行时可用。
+- 备用的 [FP8 512K 部署](#备用部署sglang-fp8) 与本配置共用 GPU 1、2。切换时须同步调整网关和冷启动守护。
 
 曾用 vLLM 部署 `Qwen3.8-27B-FP8`（GPU 6,7，TP=2）与 `Qwen3.5-9B` 双副本（GPU 0,1），Profile 与脚本仍保留，可随时切换回去，见[历史部署](#历史部署vllm)。
 
@@ -17,23 +18,22 @@
 ```text
 客户端 ──> 127.0.0.1:18010  llm-qwen4-gateway
               ├─> 宿主进程 coldstart_guard.py (:18020)
-              └─> llm-qwen4-fp8-512k-admission (127.0.0.1:18007)
-                     └─> llm-qwen4-fp8-512k-api (GPU 1、2，TP=2)
+              ├─> B 准入代理 (127.0.0.1:18004) ──> GPU 2，164K，MTP
+              ├─> C 准入代理 (127.0.0.1:18005) ──> GPU 3，164K，MTP
+              └─> D 准入代理 (127.0.0.1:18006) ──> GPU 1，256K
 ```
 
 网关在专属 Docker 网络内按容器名访问准入代理。代理负责 API key 校验、上下文检查、长请求限流和内部端点拦截。引擎不发布宿主端口。
 
-当前 [FP8 配置](profiles/qwen4-fp8-512k.env) 使用 `lmsysorg/sglang:qwen4`。权重按锁定的魔搭版本直接从磁盘加载，PLE 表卸载到主机内存。KV 使用 FP4，QSA 索引使用 FP8。NEXTN 启用 3 步、top-k 1、4 个草稿 token。KV 池配置为 557,056 tokens，预填充分块为 4,096，静态显存比例为 0.90。
+### 单卡副本配置
 
-### 历史部署（SGLang NVFP4）
-
-原网关连接 B 和 D。估算上下文低于 156,000 tokens 时在两者间分配，达到该阈值时只发给 D，超过 262,144 tokens 时返回 400。A 和 C 留作备用。下表仅适用于这组单卡副本。
+网关使用 B、C、D。A 保留备用，未加入网关或冷启动守护。[三卡部署验收报告](reports/qwen4-nvfp4-3gpu-2027-01-01.md)
 
 | 副本 | Profile | GPU | 端口 | MTP | 上下文（`MAX_MODEL_LEN`） |
 | --- | --- | --- | --- | --- | ---: |
 | A | `qwen4-35b-a3b-a` | 4 | 18003 | NEXTN（3 步 / topk 1 / 4 draft tokens） | 171,520 |
-| B | `qwen4-35b-a3b-b` | 2 | 18004 | 同 A | 171,520 |
-| C | `qwen4-35b-a3b-c` | 6 | 18005 | 同 A | 171,520 |
+| B | `qwen4-35b-a3b-b` | 2 | 18004 | 同 A | 167,936 |
+| C | `qwen4-35b-a3b-c` | 3 | 18005 | 同 A | 167,936 |
 | D | `qwen4-35b-a3b-d` | 1 | 18006 | 关闭 | 262,144 |
 
 这四个 NVFP4 Profile 共用同一份权重和镜像。
@@ -62,37 +62,42 @@ SGLang 参数与 Profile 变量的对应：`MAX_NUM_SEQS → --max-running-reque
 # 1. 初始化密钥（只需一次；生成权限 600 的 .secrets.env）
 bash scripts/init-env.sh
 
-# 2. 先确认 GPU 1、2 空闲且旧网关及守护均已停用
+# 2. 确认 GPU 1、2、3 空闲，旧网关和守护已停用
 nvidia-smi
-bash scripts/profile.sh start qwen4-fp8-512k
-LLM_PROFILE=qwen4-fp8-512k bash scripts/wait-ready.sh
+LLM_PROFILE=qwen4-35b-a3b-b bash scripts/model-ram.sh sync
+for profile in qwen4-35b-a3b-{b,c,d}; do
+  bash scripts/profile.sh start "$profile"
+done
 
-# 3. 启动冷启动守护，仅管理这一个实例
-export COLDSTART_PROFILES=qwen4-fp8-512k
+# 3. 让守护进程管理三个 NVFP4 副本
+export COLDSTART_PROFILES="qwen4-35b-a3b-b qwen4-35b-a3b-c qwen4-35b-a3b-d"
 COLDSTART_HOST=0.0.0.0 bash scripts/coldstart.sh start
 
-# 4. 显式清空 B，避免继承脚本的 9B 默认上游
+# 4. 将网关的三个上游依次设为 B、C、D
 export GATEWAY_CONTAINER_NAME=llm-qwen4-gateway
-export GATEWAY_PROFILE_A=qwen4-fp8-512k GATEWAY_PROFILE_B=''
-unset GATEWAY_PROFILE_C GATEWAY_PROFILE_D
-export GATEWAY_LONG_CONTEXT_THRESHOLD=0 GATEWAY_MAX_CONTEXT_TOKENS=524288
+export GATEWAY_PROFILE_A=qwen4-35b-a3b-b GATEWAY_PROFILE_B=qwen4-35b-a3b-c
+export GATEWAY_PROFILE_C=qwen4-35b-a3b-d
+unset GATEWAY_PROFILE_D
+export GATEWAY_LONG_CONTEXT_THRESHOLD=156000 GATEWAY_MAX_CONTEXT_TOKENS=262144
 export GATEWAY_MAX_INFLIGHT=16 GATEWAY_COLDSTART_URL=http://127.0.0.1:18020
 bash scripts/gateway.sh start
 
-# 5. 检查网关并验证直连实例
+# 5. 等待就绪，检查各副本和网关
+for profile in qwen4-35b-a3b-{b,c,d}; do
+  LLM_PROFILE="$profile" bash scripts/wait-ready.sh
+  LLM_PROFILE="$profile" bash scripts/verify.sh
+done
 bash scripts/gateway.sh status
-LLM_PROFILE=qwen4-fp8-512k bash scripts/verify.sh
-python3 scripts/call.py --profile qwen4-fp8-512k --stream "你好"
 ```
 
 在新终端管理网关时先执行第 4 步的环境变量设置，`gateway.sh` 默认使用历史 9B 配置。网关启动前必须先创建实例网络。守护停止实例后保留该网络，无需重启网关。网关脚本将守护 URL 中的宿主回环地址改写为 Docker 网桥地址。守护需具备 Docker 权限。上述设置使守护监听全部网卡，请限制 18020 的访问范围至宿主和 Docker 网桥。
 
 ## 定制网关与流式转发
 
-- 网关只转发给 `qwen4-fp8-512k`。`GATEWAY_LONG_CONTEXT_THRESHOLD=0` 关闭分池及网关侧 token 估算。准入代理对超过 524,288 的请求返回 `400 context_length_exceeded`，SGLang 还会校验 NEXTN 的 4 个预留位置。
+- 网关按输入与最大输出的预计总长度路由。低于 156,000 tokens 时在 B、C、D 中优先选择健康且在途请求少的副本。达到该阈值时优先选择 256K 的 D，超过 262,144 时返回 `400 context_length_exceeded`。
 - 实例停止时，网关先调守护的 `/coldstart/ensure` 等待就绪。生成请求前后通知 `/coldstart/begin`、`/coldstart/end`，避免在请求执行期间释放 GPU。
 - 网关透传请求头和流式响应。准入代理对 SSE 使用 `read1()`，收到数据就写出并刷新，避免等待大块缓冲区填满。
-- 网关最多接受 16 个在途生成请求，超出时返回 `429 gateway_overloaded` 和 `Retry-After: 5`。引擎并发为 1，`SGLANG_MAX_QUEUED_REQUESTS=8`。单上游没有其他副本可改投。
+- 网关最多接受 16 个在途生成请求，超出时返回 `429 gateway_overloaded` 和 `Retry-After: 5`。每个引擎的并发上限为 2，`SGLANG_MAX_QUEUED_REQUESTS=8`。
 
 ### 状态接口
 
@@ -109,7 +114,7 @@ curl -s http://127.0.0.1:18010/gateway/health          # 有健康副本 200，�
 
 当前 Qwen4 + MTP 构建上，SGLang 的 `release_memory_occupation` 会触发 CUDA illegal memory access 使调度器崩溃（2026-12-05 验证），因此 Qwen4 配置均设 `SLEEP_MODE_ENABLED=false`，改用**整容器停止 / 冷启动**归还 GPU：
 
-- `scripts/coldstart.sh` 默认只管理 `qwen4-fp8-512k`。宿主守护进程 `coldstart_guard.py`（默认 `:18020`）每 30 秒检查一次；副本空闲 `COLDSTART_IDLE_SECONDS`（默认 1800 秒）且无在途生成请求时执行 `stop.sh`，GPU 完全释放。
+- `scripts/coldstart.sh` 默认管理 B、C、D。宿主守护进程 `coldstart_guard.py`（默认 `:18020`）每 30 秒检查一次；副本空闲 `COLDSTART_IDLE_SECONDS`（默认 1800 秒）且无在途生成请求时执行 `stop.sh`，GPU 完全释放。
 - 请求到达已停止的副本时，网关调 `/coldstart/ensure`；守护执行 `start.sh` + `wait-ready.sh`（就绪超时默认 900 秒），期间网关阻塞等待，客户端表现为一次较慢的请求。冷启动需要加载权重和重建 CUDA graph，耗时以实测为准。
 - 启动失败进入 5 分钟退避（`--start-failure-backoff-seconds`），期间返回 503；失败原因见 `cache/coldstart-guard.log`。
 - 守护重启或副本被外部 `profile.sh start` 拉起时会自动收养已运行的容器，状态不会失联。
@@ -121,13 +126,13 @@ curl -s http://127.0.0.1:18010/gateway/health          # 有健康副本 200，�
 ```bash
 bash scripts/coldstart.sh status     # 进程状态 + 各副本 state/idle/启动停止次数 + ram_lock 状态
 bash scripts/coldstart.sh logs       # 跟踪 cache/coldstart-guard.log
-COLDSTART_PROFILES=qwen4-fp8-512k COLDSTART_HOST=0.0.0.0 bash scripts/coldstart.sh restart
+COLDSTART_HOST=0.0.0.0 bash scripts/coldstart.sh restart
 bash scripts/coldstart.sh remove-cron
 
 curl -s http://127.0.0.1:18020/coldstart/stats | jq .
 # 手动控制单个副本（profile 为 Profile 名）：
-curl -s -X POST -d '{"profile":"qwen4-fp8-512k"}' http://127.0.0.1:18020/coldstart/ensure
-curl -s -X POST -d '{"profile":"qwen4-fp8-512k"}' http://127.0.0.1:18020/coldstart/stop
+curl -s -X POST -d '{"profile":"qwen4-35b-a3b-b"}' http://127.0.0.1:18020/coldstart/ensure
+curl -s -X POST -d '{"profile":"qwen4-35b-a3b-b"}' http://127.0.0.1:18020/coldstart/stop
 # 手动触发或释放内存副本 mlock 锁页：
 curl -s -X POST -d '{}' http://127.0.0.1:18020/coldstart/ram/lock
 curl -s -X POST -d '{}' http://127.0.0.1:18020/coldstart/ram/unlock
@@ -137,7 +142,7 @@ curl -s -X POST -d '{}' http://127.0.0.1:18020/coldstart/ram/unlock
 
 ## 模型内存副本（tmpfs）
 
-本节仅适用于历史 NVFP4 副本。当前 FP8 的 `MODEL_RAM_DIR` 为空，不复制或锁定 tmpfs 权重。
+本节适用于 NVFP4 副本。备用 FP8 的 `MODEL_RAM_DIR` 为空，不复制或锁定 tmpfs 权重。
 
 权重权威副本在 HDD（`/data`），每次冷启动从盘上重读约 44 GiB 很慢。为此在**宿主机 tmpfs 上隔离一片内存**长期保存权重工作副本，各副本冷启动直接从内存加载：
 
@@ -170,7 +175,7 @@ LONG_REQUEST_QUEUE_TIMEOUT_SECONDS=900
 - `/v1/chat/completions`、`/v1/completions` 用 `/tokenize` 精确估算；`/v1/messages`、`/v1/responses` 保守地全部进入长请求队列。
 - 队列满返回 `429 long_request_queue_full`，等待超时返回 `429 long_request_wait_timeout`。
 - 引擎内部管理端点（`/update_weights*`、`/release_memory_occupation`、`/sleep` 等 `INTERNAL_ONLY_ENDPOINTS`）与批量生成入口（`/generate` 等）一律拦截；升级引擎镜像后必须同步维护该表并重跑 `tests/test_admission_proxy.py`。
-- 实时状态：`curl -s http://127.0.0.1:18007/admission/stats | jq .`（其余副本换端口）。
+- 实时状态：`curl -s http://127.0.0.1:18004/admission/stats | jq .`（其余副本换端口）。
 - 修改阈值/队列参数后只需重建代理，不重启引擎：`LLM_PROFILE=<name> sg docker -c 'bash scripts/start.sh --proxy-only'`。
 
 ## Profile 配置说明
@@ -192,12 +197,12 @@ Profile 名仅允许小写字母、数字、点、下划线、连字符，文件
 ```bash
 bash scripts/profile.sh list                  # Profile 一览（模型、GPU、端口）
 bash scripts/profile.sh status                # 所有实例容器与 API 状态
-bash scripts/profile.sh show qwen4-fp8-512k  # 查看某 Profile 配置
-bash scripts/profile.sh start qwen4-fp8-512k   # 启动（等价 LLM_PROFILE=... bash scripts/start.sh）
-bash scripts/profile.sh stop qwen4-fp8-512k    # 停止并删容器（保留权重与缓存；网络若仍被网关占用则保留）
-LLM_PROFILE=qwen4-fp8-512k bash scripts/wait-ready.sh    # 等待就绪（默认 900s）
-LLM_PROFILE=qwen4-fp8-512k bash scripts/verify.sh        # 冒烟：/health、/v1/models、准入参数、短对话
-python3 scripts/gpu-guard.py --profile qwen4-fp8-512k --json   # GPU 隔离与服务巡检
+bash scripts/profile.sh show qwen4-35b-a3b-b  # 查看某 Profile 配置
+bash scripts/profile.sh start qwen4-35b-a3b-b   # 启动（等价 LLM_PROFILE=... bash scripts/start.sh）
+bash scripts/profile.sh stop qwen4-35b-a3b-b    # 停止并删容器（保留权重与缓存；网络若仍被网关占用则保留）
+LLM_PROFILE=qwen4-35b-a3b-b bash scripts/wait-ready.sh    # 等待就绪（默认 900s）
+LLM_PROFILE=qwen4-35b-a3b-b bash scripts/verify.sh        # 冒烟：/health、/v1/models、准入参数、短对话
+python3 scripts/gpu-guard.py --profile qwen4-35b-a3b-b --json   # GPU 隔离与服务巡检
 ```
 
 `power.sh`（sleep/wake）只适用于开启 sleep mode 的 Profile；当前 Qwen4 实例请用冷启动守护管理启停。
@@ -218,24 +223,24 @@ python3 scripts/gpu-guard.py --profile qwen4-fp8-512k --json   # GPU 隔离与�
 `call.py` 读取 Profile 与 `.secrets.env`，密钥不出现在命令行。`--profile` 直连该副本端口；走网关时用 curl：
 
 ```bash
-python3 scripts/call.py --profile qwen4-fp8-512k "用三句话解释连续批处理。"
-python3 scripts/call.py --profile qwen4-fp8-512k --stream --thinking --max-tokens 1024 "9.11 和 9.9 哪个大？"
-python3 scripts/call.py --profile qwen4-fp8-512k --file doc.txt --max-tokens 512 --timeout 900 "根据材料给出审批编号。"
+python3 scripts/call.py --profile qwen4-35b-a3b-b "用三句话解释连续批处理。"
+python3 scripts/call.py --profile qwen4-35b-a3b-b --stream --thinking --max-tokens 1024 "9.11 和 9.9 哪个大？"
+python3 scripts/call.py --profile qwen4-35b-a3b-d --file doc.txt --max-tokens 512 --timeout 900 "根据材料给出审批编号。"
 
 # 统一网关入口（推荐业务使用）
 source .secrets.env
 curl -s http://127.0.0.1:18010/v1/chat/completions \
   -H "Authorization: Bearer $LLM_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"model":"qwen4-fp8-512k","messages":[{"role":"user","content":"你好"}],"max_tokens":64}'
+  -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"你好"}],"max_tokens":64}'
 ```
 
-默认输出预算 10,000 tokens、思考模式关闭（`--thinking` 开启）、温度 0。长上下文请求务必显式设置 `--max-tokens` 与 `--timeout`，保证带模板的输入加申请的最大输出不超过 524,284。
+默认输出预算 10,000 tokens、思考模式关闭（`--thinking` 开启）、温度 0。长上下文请求务必显式设置 `--max-tokens` 与 `--timeout`，保证带模板的输入加申请的最大输出不超过对应窗口。B、C 启用 NEXTN，预算时为草稿预留 4 个位置。
 
 ### 质量门禁
 
 ```bash
-LLM_PROFILE=qwen4-fp8-512k bash scripts/quality-test.sh qwen4-core
-# 仅在切回历史 D 副本后运行，该用例按 256K 上限判分
+LLM_PROFILE=qwen4-35b-a3b-b bash scripts/quality-test.sh qwen4-core
+# D 副本的 256K 检索与超限检查
 LLM_PROFILE=qwen4-35b-a3b-d bash scripts/quality-test.sh qwen4-256k tests/quality/context-256k.json
 ```
 
@@ -244,7 +249,7 @@ LLM_PROFILE=qwen4-35b-a3b-d bash scripts/quality-test.sh qwen4-256k tests/qualit
 ### 基准压测
 
 ```bash
-LLM_PROFILE=qwen4-fp8-512k sg docker -c 'bash scripts/benchmark.sh 1 20 512 128'
+LLM_PROFILE=qwen4-35b-a3b-b sg docker -c 'bash scripts/benchmark.sh 1 20 512 128'
 # 参数：并发 请求数 输入长度 输出长度；SGLang 走 sglang.benchmark.serving，vLLM 走 vllm bench serve
 ```
 
@@ -278,21 +283,37 @@ bash scripts/setup-nvidia-docker.sh
 bash scripts/init-env.sh
 
 # 3. 导入锁定 digest 的引擎镜像（crane 拉取 linux/amd64 tar 后 docker load，校验官方摘要）
-LLM_PROFILE=qwen4-fp8-512k bash scripts/import-image.sh
+LLM_PROFILE=qwen4-35b-a3b-b bash scripts/import-image.sh
 
 # 4. 验证容器 GPU（可见卡数、SM120、矩阵运算）
-LLM_PROFILE=qwen4-fp8-512k bash scripts/check-gpu-container.sh
+LLM_PROFILE=qwen4-35b-a3b-b bash scripts/check-gpu-container.sh
 
-# 5. 按下方「手动下载双卡 FP8 权重」操作
+# 5. 三个副本共用同一份权重，只需下载一次
+LLM_PROFILE=qwen4-35b-a3b-b bash scripts/download-model.sh
 # 6. 继续「快速开始」的第 2 至 5 步
 ```
 
 说明：
 
 - 镜像导入用 `.tools/crane`（首次自动下载并校验 checksum）；`SGLANG_IMAGE_MIRROR=docker.io` 直连官方源，vLLM 历史配置走 `docker.m.daocloud.io` 镜像源。
-- 其他使用 `download-model.sh` 的 Profile 在容器内下载 ModelScope 权重，`modelscope` SDK 安装到 `$CACHE_ROOT/modelscope-pkg` 复用；公开模型无需 token，限流或私有仓库时在 `.secrets.env` 配 `MODELSCOPE_API_TOKEN`。
+- `download-model.sh` 在容器内下载 ModelScope 权重，`modelscope` SDK 安装到 `$CACHE_ROOT/modelscope-pkg` 复用；公开模型无需 token，限流或私有仓库时在 `.secrets.env` 配 `MODELSCOPE_API_TOKEN`。
 - `download-model.sh` 结束前检查 `config.json` 和权重文件并写完成标记。手动使用魔搭 CLI 下载时，目录约定为 `$MODEL_ROOT/<MODEL_ID 最后一段>/<MODEL_REVISION>`。CLI 不会生成本项目的 tmpfs 同步标记 `download-complete.json`。
 - GPU 通过 `--runtime=nvidia` + `NVIDIA_VISIBLE_DEVICES` 显式指定，不使用 CDI（当前 Docker 版本 `--gpus device=` 在 `sg docker` 路径下有参数解析问题）。
+
+## 备用部署（SGLang FP8）
+
+[FP8 配置](profiles/qwen4-fp8-512k.env) 使用 `Qwen/Qwen4-35B-A3B-FP8`，GPU 1、2，TP=2，端口 18007，单并发。模型名为 `qwen4-fp8-512k`。KV 使用 FP4，池大小 557,056 tokens，预填充分块 4,096，静态显存比例 0.90。512K 窗口的 524,288 个位置中 NEXTN 预留 4 个，输入与最大输出之和上限为 524,284。[双卡实测报告](reports/qwen4-fp8-512k-mtp-2027-01-01.md)
+
+切回前先确认无在途请求，停用当前网关、守护和三个副本，检查 GPU 1、2 空闲。按快速开始流程只启动 `qwen4-fp8-512k`，跳过内存同步。守护和网关使用以下参数，启用 watchdog 时同步设置其 `COLDSTART_PROFILES`。
+
+```bash
+export COLDSTART_PROFILES=qwen4-fp8-512k
+export GATEWAY_CONTAINER_NAME=llm-qwen4-gateway
+export GATEWAY_PROFILE_A=qwen4-fp8-512k GATEWAY_PROFILE_B=''
+unset GATEWAY_PROFILE_C GATEWAY_PROFILE_D
+export GATEWAY_LONG_CONTEXT_THRESHOLD=0 GATEWAY_MAX_CONTEXT_TOKENS=524288
+export GATEWAY_MAX_INFLIGHT=16 GATEWAY_COLDSTART_URL=http://127.0.0.1:18020
+```
 
 ### 手动下载双卡 FP8 权重
 
@@ -310,7 +331,7 @@ LLM_PROFILE=qwen4-fp8-512k bash scripts/check-gpu-container.sh
 ## 当前机器与资源边界
 
 - 共享主机：Ubuntu 22.04，8 张 RTX 5090（索引 0–7，每卡 32,607 MiB），Docker 29.3.0，NVIDIA 驱动 580 系列。机器上还有其他用户的容器与 GPU 任务。
-- **当前部署使用 GPU 1、2**。启动或唤醒前先用 `nvidia-smi` 确认目标卡空闲。切换到历史 vLLM 部署时注意 GPU 1 冲突。
+- **当前部署使用 GPU 1、2、3**。启动或唤醒前先用 `nvidia-smi` 确认目标卡空闲。切换到历史 vLLM 部署时注意 GPU 1 冲突。
 - 项目最多同时占用 4 张卡。RTX 5090 无 NVLink（拓扑 `SYS`）、不支持 MIG；容器可见设备限制不提供显存独占，隔离靠运维约定 + `gpu-guard.py` 巡检。
 - 根分区较小：Qwen4 权重与 JIT 缓存放 `/data/chr/llm-models`、`/data/chr/llm-cache`；历史 vLLM 权重在项目内 `models/`。
 - 稳定性巡检：`python3 scripts/gpu-guard.py --profile <name> --json` 检查保留卡上的外来 CUDA 进程、剩余显存、温度、`/health`、`/v1/models`、准入参数与容器重启策略，报告写 `reports/stability/gpu-guard-latest.json`，退出码可直接接监控。
@@ -325,10 +346,10 @@ llm-deployment/
 ├── .env / .secrets.env          # 权限 600，gitignore；密钥只在 .secrets.env
 ├── profiles/
 │   ├── qwen4-35b-a3b-a.env      # 备用副本 A（GPU 4，MTP）
-│   ├── qwen4-35b-a3b-b.env      # 历史 NVFP4 副本 B（GPU 2，MTP）
-│   ├── qwen4-35b-a3b-c.env      # 备用副本 C（GPU 6，MTP）
-│   ├── qwen4-35b-a3b-d.env      # 历史 NVFP4 副本 D（GPU 1，无 MTP，256K）
-│   ├── qwen4-fp8-512k.env       # 当前实例（GPU 1,2，TP=2，MTP，512K）
+│   ├── qwen4-35b-a3b-b.env      # NVFP4 副本 B（GPU 2，MTP，164K）
+│   ├── qwen4-35b-a3b-c.env      # NVFP4 副本 C（GPU 3，MTP，164K）
+│   ├── qwen4-35b-a3b-d.env      # NVFP4 副本 D（GPU 1，无 MTP，256K）
+│   ├── qwen4-fp8-512k.env       # 备用实例（GPU 1,2，TP=2，MTP，512K）
 │   ├── qwen3.8-27b.env          # 历史：vLLM 27B（GPU 6,7）
 │   ├── qwen3.5-9b-a.env         # 历史：vLLM 9B 副本 A（GPU 0）
 │   └── qwen3.5-9b-b.env         # 历史：vLLM 9B 副本 B（GPU 1）
@@ -361,7 +382,7 @@ llm-deployment/
 # 项目外的数据目录（/data 大分区，根分区放不下）：
 /data/chr/llm-models/            # 模型文件（MODEL_ROOT）
 ├── Qwen4-35B-A3B-FP8/
-│   └── 1623208f20f76a96b7dce76d49d847a39e6024d7/   # 当前权重
+│   └── 1623208f20f76a96b7dce76d49d847a39e6024d7/   # 备用 FP8 权重
 └── Qwen4-35B-A3B-NVFP4/
     └── bccb3d957c23761ea00833b7c3912af3de71a805/   # 锁定 revision 的权重，约 44 GiB
 /data/chr/llm-cache/             # 当前 JIT/编译/下载缓存（CACHE_ROOT）
@@ -376,7 +397,7 @@ llm-deployment/
 
 ## 历史部署（vLLM）
 
-项目保留 vLLM 部署配置。9B 副本 B 与 Qwen4 副本 D 共用 GPU 1，27B 与备用的 Qwen4 副本 C 共用 GPU 6。切换前检查 GPU 和端口占用。
+项目保留 vLLM 部署配置。9B 副本 B 与 Qwen4 副本 D 共用 GPU 1。切换前检查 GPU 和端口占用。
 
 - **Qwen3.8-27B-FP8**：GPU 6,7，TP=2，端口 18000，FP8 KV cache，256K 上下文，sleep mode 空闲释放（休眠/唤醒亚秒级，唤醒有显存预检防 OOM）。legacy 方式由 `.env` 启动（容器 `llm-deployment-api` / `llm-admission-proxy`，`bash scripts/start.sh` / `stop.sh`）；`profiles/qwen3.8-27b.env` 为等价 Profile。
 - **Qwen3.5-9B 双副本**：GPU 0/1，端口 18001/18002，BF16 KV，256K 上下文，sleep mode；`bash scripts/gateway.sh start`（默认环境变量即 9B 双副本）提供 `:18010` 轮询网关。与 Qwen4 网关同端口，二者只能运行一个。
@@ -387,8 +408,8 @@ llm-deployment/
 ## 当前限制与已知问题
 
 - **SGLang sleep 崩溃**：Qwen4+MTP 构建的 `release_memory_occupation` 触发 CUDA illegal memory access（2026-12-05 验证），Qwen4 各配置均禁用 sleep，空闲释放依赖冷启动守护；上游修复后再评估恢复。
-- **冷启动延迟**：空闲停止后的第一条请求要等完整冷启动（权重加载 + CUDA graph），客户端需设置足够超时（网关侧默认等待 900 秒）。当前 FP8 实例直接从磁盘加载权重。
-- **并发限制**。引擎一次执行一条请求。达到 131,072 tokens 的长请求在准入代理最多同时放行一条，另排队两条。
+- **冷启动延迟**：空闲停止后的第一条请求要等完整冷启动（权重加载 + CUDA graph），客户端需设置足够超时（网关侧默认等待 900 秒）。NVFP4 的内存副本在宿主机重启后需要从磁盘重新填充。
+- **并发限制**。每个引擎最多同时执行两条请求，满窗口并发还受 KV 池容量限制。达到 131,072 tokens 的长请求在准入代理最多同时放行一条，另排队两条。
 - **金额等确定性计算不可信任模型输出**：历史质量门禁已复现算术错误，折扣、税额、库存、审批金额必须由程序复算；精确字符串场景用 Schema/解析器校验。
 - **质量集尚未覆盖当前业务真实样本**：上线前需按 `tests/quality/README.md` 建脱敏业务集重跑。
 - **共享机器无法承诺绝对不中断**：驱动重置、Docker 守护停止、其他用户误占卡都可能终止副本；`unless-stopped` + cron watchdog 只覆盖进程级故障。

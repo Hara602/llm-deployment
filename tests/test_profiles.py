@@ -114,7 +114,7 @@ class ProfileFilesTest(unittest.TestCase):
         self.assertEqual(profile["MODEL_ROOT"], "/data/chr/llm-models")
         self.assertEqual(profile["CACHE_ROOT"], "/data/chr/llm-cache")
         self.assertEqual(profile["LLM_API_PORT"], "18003")
-        # The MTP replicas use 171520 tokens. D runs without MTP for 256K.
+        # The standby replica A retains its original window.
         self.assertEqual(profile["MAX_MODEL_LEN"], "171520")
         self.assertEqual(profile["SGLANG_MAX_TOTAL_TOKENS"], "171520")
         self.assertEqual(profile["MAX_CONCURRENT_LONG_REQUESTS"], "1")
@@ -127,7 +127,7 @@ class ProfileFilesTest(unittest.TestCase):
             for suffix in ("b", "c", "d")
         }
         primary = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b-a.env")
-        expected_gpus = {"b": "2", "c": "6", "d": "1"}
+        expected_gpus = {"b": "2", "c": "3", "d": "1"}
         expected_ports = {"b": "18004", "c": "18005", "d": "18006"}
         for suffix, profile in replicas.items():
             self.assertEqual(profile["LLM_SERVED_MODEL_NAME"], "qwen4-35b-a3b")
@@ -137,6 +137,14 @@ class ProfileFilesTest(unittest.TestCase):
             self.assertEqual(profile["TP_SIZE"], "1")
             self.assertEqual(profile["LLM_API_PORT"], expected_ports[suffix])
             self.assertEqual(profile["ENGINE"], "sglang")
+
+    def test_qwen4_replicas_b_and_c_use_164k_with_mtp(self) -> None:
+        for suffix in ("b", "c"):
+            with self.subTest(replica=suffix):
+                profile = parse_env_file(PROFILES_DIR / f"qwen4-35b-a3b-{suffix}.env")
+                self.assertEqual(profile["MAX_MODEL_LEN"], str(164 * 1024))
+                self.assertEqual(profile["SGLANG_MAX_TOTAL_TOKENS"], str(164 * 1024))
+                self.assertEqual(profile["SGLANG_SPECULATIVE_ALGORITHM"], "NEXTN")
 
     def test_qwen4_replica_d_disables_mtp_for_full_context(self) -> None:
         profile = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b-d.env")

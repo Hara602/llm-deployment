@@ -6,10 +6,10 @@
 
 用 Docker 在共享的多卡 RTX 5090 主机上部署本地大模型，对外提供 OpenAI 兼容 API：
 
-- **当前部署（2027-01-01）** 使用 SGLang 运行一个 `Qwen/Qwen4-35B-A3B-FP8` 实例。Profile 和模型名均为 `qwen4-fp8-512k`，GPU 1、2，TP=2，NEXTN，FP4 KV，窗口 524,288 tokens，NEXTN 预留 4 个位置，输入加最大输出上限 524,284，并发 1，直连端口 18007。按 README 用魔搭手动下载并直接读取磁盘权重。聊天接口已验证兼容旧名 `qwen4-35b-a3b`。
-- 网关 `llm-qwen4-gateway`（18010）仅连接 FP8 实例。显式设置 `GATEWAY_PROFILE_A=qwen4-fp8-512k`、`GATEWAY_PROFILE_B=''`，取消 C、D。阈值 0 关闭网关分池，配置上限 524,288，由准入代理及引擎检查。网关最多 16 个在途生成请求。准入代理对 SSE 使用 `read1()` 并及时刷新。
-- 冷启动守护（18020）默认仅管理 `qwen4-fp8-512k`，空闲 30 分钟后停止容器，网关按需唤醒。切换部署时同步调整网关和守护。
-- **历史部署（SGLang NVFP4）** 的 B（GPU 2，18004，NEXTN，171,520）和 D（GPU 1，18006，无 MTP，262,144）与当前实例互斥。原网关以 156,000 tokens 分池，长请求只交给 D。A 和 C 备用。
+- **当前部署（2027-01-01）** 使用 SGLang 运行三个 `RadixArk/Qwen4-35B-A3B-NVFP4` 单卡实例，统一模型名为 `qwen4-35b-a3b`。D 使用 GPU 1 和端口 18006，关闭 MTP，窗口 262,144 tokens（256K）。B、C 分别使用 GPU 2、3 和端口 18004、18005，启用 NEXTN，窗口均为 167,936 tokens（164K）。A 备用。
+- 网关 `llm-qwen4-gateway`（18010）连接 B、C、D。估算上下文小于 156,000 tokens 时在三个副本间分配，达到阈值时优先选择 D，超过 262,144 时返回 400。网关最多允许 16 个在途生成请求。
+- 冷启动守护（18020）默认管理 B、C、D。空闲 30 分钟后停止容器，网关按需唤醒。切换时同步调整网关和守护。
+- **备用部署（SGLang FP8）** 的 `qwen4-fp8-512k` 使用 GPU 1、2 和端口 18007，与 B、D 互斥。切换参数和手动下载步骤见 README。
 - **历史部署（vLLM）** 的 `Qwen3.8-27B-FP8` 使用 GPU 6、7，端口 18000。`Qwen3.5-9B` 双副本使用 GPU 0、1，端口 18001、18002，与当前部署共用 GPU 1 和网关端口 18010。
 
 具体某实例占用哪些 GPU、用哪个引擎，以 `profiles/*.env` 中的 `GPU_IDS`、`ENGINE` 为准，不要凭记忆假设。
@@ -52,7 +52,7 @@ LLM_PROFILE=<profile> bash scripts/power.sh status|sleep|wake
 LLM_PROFILE=<profile> bash scripts/verify.sh # 冒烟验证
 python3 scripts/call.py --profile <profile> "你好"
 sg docker -c 'bash scripts/start.sh --proxy-only'   # 只重建准入代理，不重启引擎
-bash scripts/gateway.sh start|status|stop    # 统一网关 :18010（Qwen4 需传 GATEWAY_PROFILE_A、GATEWAY_PROFILE_B 等变量，见 README）
+bash scripts/gateway.sh start|status|stop    # 统一网关 :18010（Qwen4 需传 GATEWAY_PROFILE_A、B、C 等变量，见 README）
 bash scripts/coldstart.sh start|status|stop  # Qwen4 冷启动守护 :18020
 python3 scripts/gpu-guard.py --profile <profile> --json  # GPU/服务稳定性巡检
 bash scripts/benchmark.sh [并发] [条数] [输入长度] [输出长度]
