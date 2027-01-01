@@ -114,8 +114,7 @@ class ProfileFilesTest(unittest.TestCase):
         self.assertEqual(profile["MODEL_ROOT"], "/data/chr/llm-models")
         self.assertEqual(profile["CACHE_ROOT"], "/data/chr/llm-cache")
         self.assertEqual(profile["LLM_API_PORT"], "18003")
-        # Single-card KV pool caps at 171520 tokens (measured 2026-12-05);
-        # 256K needs TP>=2. See the acceptance report.
+        # The MTP replicas use 171520 tokens. D runs without MTP for 256K.
         self.assertEqual(profile["MAX_MODEL_LEN"], "171520")
         self.assertEqual(profile["SGLANG_MAX_TOTAL_TOKENS"], "171520")
         self.assertEqual(profile["MAX_CONCURRENT_LONG_REQUESTS"], "1")
@@ -128,7 +127,7 @@ class ProfileFilesTest(unittest.TestCase):
             for suffix in ("b", "c", "d")
         }
         primary = parse_env_file(PROFILES_DIR / "qwen4-35b-a3b-a.env")
-        expected_gpus = {"b": "5", "c": "6", "d": "7"}
+        expected_gpus = {"b": "2", "c": "6", "d": "1"}
         expected_ports = {"b": "18004", "c": "18005", "d": "18006"}
         for suffix, profile in replicas.items():
             self.assertEqual(profile["LLM_SERVED_MODEL_NAME"], "qwen4-35b-a3b")
