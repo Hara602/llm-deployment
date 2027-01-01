@@ -41,6 +41,7 @@ class FakeUpstreamServer(ThreadingHTTPServer):
         self.control_auth_headers: list[str | None] = []
         self.release_fails = False
         self.lock = threading.Lock()
+        self.first_event_received = threading.Event()
 
 
 class FakeUpstreamHandler(BaseHTTPRequestHandler):
@@ -159,6 +160,17 @@ class FakeUpstreamHandler(BaseHTTPRequestHandler):
                         server.active_long_generations,
                     )
             try:
+                if body.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self._send_chunk(b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')
+                    # Only finish the stream if the client saw the first event.
+                    if server.first_event_received.wait(timeout=3):
+                        self._send_chunk(b"data: [DONE]\n\n")
+                    self.wfile.write(b"0\r\n\r\n")
+                    return
                 time.sleep(1.0 if is_long else 0.01)
                 self._json(200, {
                     "id": "fake",
@@ -175,6 +187,10 @@ class FakeUpstreamHandler(BaseHTTPRequestHandler):
                         server.active_long_generations -= 1
             return
         self._json(404, {"error": "not found"})
+
+    def _send_chunk(self, payload: bytes) -> None:
+        self.wfile.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n")
+        self.wfile.flush()
 
     def _json(self, status: int, document: dict) -> None:
         body = json.dumps(document, ensure_ascii=False).encode("utf-8")
@@ -233,11 +249,12 @@ class AdmissionProxyTest(unittest.TestCase):
         cls.upstream.shutdown()
         cls.upstream.server_close()
 
-    def _chat(self, keyword: str, max_tokens: int):
+    def _chat(self, keyword: str, max_tokens: int, *, stream: bool = False):
         body = {
             "model": "local-llm",
             "messages": [{"role": "user", "content": keyword}],
             "max_tokens": max_tokens,
+            "stream": stream,
         }
         request = urllib.request.Request(
             self.base_url + "/v1/chat/completions",
@@ -246,6 +263,21 @@ class AdmissionProxyTest(unittest.TestCase):
             method="POST",
         )
         return urllib.request.urlopen(request, timeout=10)
+
+    def test_sse_first_event_arrives_before_upstream_finishes(self) -> None:
+        self.upstream.first_event_received.clear()
+        with self._chat("short", 5, stream=True) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+            self.assertEqual(
+                response.readline(), b'data: {"choices":[{"delta":{"content":"hi"}}]}\n'
+            )
+            self.assertEqual(response.readline(), b"\n")
+            self.upstream.first_event_received.set()
+            self.assertEqual(
+                response.read(), b"data: [DONE]\n\n",
+                "Upstream timed out waiting for the client to receive the first event",
+            )
 
     def test_long_concurrency_limit_and_short_bypass(self) -> None:
         result: dict[str, int] = {}

@@ -1618,13 +1618,15 @@ class AdmissionRequestHandler(BaseHTTPRequestHandler):
             if self.command == "HEAD":
                 return
 
-            content_type = response.getheader("Content-Type", "")
+            streaming = response.getheader("Content-Type", "").startswith("text/event-stream")
+            # read(n) can wait for several HTTP chunks and hide the first tokens.
+            read = response.read1 if streaming else response.read
             while True:
-                chunk = response.read(64 * 1024)
+                chunk = read(64 * 1024)
                 if not chunk:
                     break
                 self.wfile.write(chunk)
-                if content_type.startswith("text/event-stream"):
+                if streaming:
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
